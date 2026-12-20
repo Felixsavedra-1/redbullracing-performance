@@ -7,9 +7,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/game.gif" alt="Playable in-browser F1 race sim — lights out from the grid, cockpit view with a working steering wheel, and a pit stop with wheel change and safe release" width="100%">
-  <br>
-  <em>Playable race sim: race start, cockpit view, pit stop</em>
+  <img src="docs/game.gif" alt="Playable in-browser F1 race sim: lights out from the grid, chase and cockpit views, racing through traffic" width="100%">
 </p>
 
 <p align="center">
