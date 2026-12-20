@@ -7,7 +7,7 @@ Plays a scripted race in headless Chromium: lights out from the grid in chase ca
 stint in the cockpit, then a pit stop. Playwright's fake clock steps the game a fixed
 frame at a time, so the GIF is smooth however slowly WebGL renders headless, and a
 seeded Math.random makes every run identical. A small autopilot drives the player car
-by pressing the same arrow keys a person would. Requires gifski on PATH.
+with smooth analog steering and the arrow keys for throttle and brake. Requires gifski on PATH.
 """
 import sys
 import tempfile
@@ -27,25 +27,28 @@ OUT_PATH = REPO / "docs" / "game.gif"
 VIEWPORT_W, VIEWPORT_H = 1280, 560
 TARGET_W = 720
 FRAME_MS = 80
-CONTROL_MS = 40  # the autopilot steers at 25 Hz even though the GIF runs at 12.5 fps
+CONTROL_MS = 40  # the autopilot runs at 25 Hz even though the GIF runs at 12.5 fps
 SEED = 7
 
-# Exposes game state to the capture without changing the shipped page.
-HOOK_ANCHOR = "var keys={};"
-HOOK = HOOK_ANCHOR + (
-    "window._cap={keys:keys,get P(){return P;},get AI(){return AI;},"
-    "get wp(){return waypoints;},get gs(){return gameState;}};"
-)
+# Exposes game state to the capture and lets it feed analog steering, without changing
+# the shipped page. Keyboard steering is all-or-nothing; a smooth driver needs a dial.
+PATCHES = [
+    ("var keys={};", "var keys={};window._cap={keys:keys,steer:null,get P(){return P;},get AI(){return AI;},"
+     "get wp(){return waypoints;},get gs(){return gameState;},get maxSpd(){return MAX_SPD;}};"),
+    ("var si=sl-sr;", "var si=(_cap.steer!=null)?_cap.steer:sl-sr;"),
+]
 
 SEED_RANDOM = """(function(){var a=%d;Math.random=function(){a|=0;a=a+0x6D2B79F5|0;
 var t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};})();"""
 
-# Pure pursuit on the racing line at the AI's own corner speeds, sidestepping any car
-# ahead. Contact damage is wiped each frame so the car stays clean for the camera.
+# Pure pursuit on the racing line at the AI's own corner speeds, easing out to pass any car
+# ahead. Steering is proportional, damped by yaw rate and rate-limited like a calm driver's
+# hands. Contact damage is wiped each frame so the car stays clean for the camera.
 AUTOPILOT = """() => {
   var c=_cap,P=c.P,W=c.wp,n=W.length,k=c.keys;
+  function cl(v,a){return Math.max(-a,Math.min(a,v));}
   P.damage=0;P.dmgFront=0;P.dmgRear=0;
-  if(c.gs!=='RACING'||P.pitState!=='NONE'){k.ArrowLeft=k.ArrowRight=k.ArrowDown=false;k.ArrowUp=true;
+  if(c.gs!=='RACING'||P.pitState!=='NONE'){c.steer=null;k.ArrowLeft=k.ArrowRight=k.ArrowDown=false;k.ArrowUp=true;
     return [c.gs,P.pitState,P.tIdx,P.lap];}
   function ang(a){while(a>Math.PI)a-=2*Math.PI;while(a<-Math.PI)a+=2*Math.PI;return a;}
   function dir(i){var A=W[i%n],B=W[(i+1)%n],dx=B.x-A.x,dz=B.z-A.z,l=Math.hypot(dx,dz);return {x:dx/l,z:dz/l};}
@@ -57,13 +60,19 @@ AUTOPILOT = """() => {
     want=lat>0?lat-3.8:lat+3.8;
     if(ah<10) cap=Math.min(cap,a.speed-1.5);
   });
-  P._off=(P._off||0)+(Math.max(-6,Math.min(6,want))-(P._off||0))*0.15;
+  var off=P._off||0;P._off=off+cl((cl(want,6)-off)*0.04,0.15);
   var ti=P.tIdx+8+Math.round(P.speed*0.12),t=W[ti%n],td=dir(ti);
   var err=ang(Math.atan2(t.x+td.z*P._off-P.x,t.z-td.x*P._off-P.z)-P.heading);
+  var h0=Math.round(P.speed*0.1),h1=h0+8,da=dir(P.tIdx+h0),db=dir(P.tIdx+h1);
+  var kap=ang(Math.atan2(db.x,db.z)-Math.atan2(da.x,da.z))/Math.max(1,Math.hypot(W[(P.tIdx+h1)%n].x-W[(P.tIdx+h0)%n].x,W[(P.tIdx+h1)%n].z-W[(P.tIdx+h0)%n].z));
+  var ms=Math.PI/5*(1-0.6*P.speed/c.maxSpd)*Math.min(P.speed/5,1);
+  var raw=cl(0.5*kap/(0.27*Math.max(ms,0.05))+3*err,1),s=c.steer||0;
+  c.steer=s+cl(raw-s,0.1);
   var cv=0;
   for(var q=5;q<=55;q+=5){var a1=dir(P.tIdx+q),b1=dir(P.tIdx+q+5);cv=Math.max(cv,Math.abs(a1.x*b1.z-a1.z*b1.x));}
   var vt=Math.min(cap,Math.max(19,30*(1-Math.min(1,cv*4)*0.24)));
-  k.ArrowLeft=err>0.03;k.ArrowRight=err<-0.03;k.ArrowUp=P.speed<vt;k.ArrowDown=P.speed>vt+3;
+  k.ArrowLeft=k.ArrowRight=false;
+  k.ArrowUp=P.speed<vt+(k.ArrowUp?1:0);k.ArrowDown=P.speed>vt+(k.ArrowDown?2:4);
   return [c.gs,P.pitState,P.tIdx,P.lap];
 }"""
 
@@ -97,14 +106,16 @@ class Recorder:
 def main():
     require_tools()
     html = HTML_PATH.read_text()
-    if html.count(HOOK_ANCHOR) != 1:
-        _log.error("Game hook anchor %r not found in %s; update HOOK_ANCHOR.", HOOK_ANCHOR, HTML_PATH)
-        sys.exit(1)
+    for anchor, patch in PATCHES:
+        if html.count(anchor) != 1:
+            _log.error("Game hook anchor %r not found exactly once in %s; update PATCHES.", anchor, HTML_PATH)
+            sys.exit(1)
+        html = html.replace(anchor, patch)
 
     with tempfile.TemporaryDirectory(prefix="gamegif_") as tmp:
         tmp = Path(tmp)
         game_html = tmp / "game.html"
-        game_html.write_text(html.replace(HOOK_ANCHOR, HOOK))
+        game_html.write_text(html)
         frame_dir = tmp / "frames"
         frame_dir.mkdir()
 
