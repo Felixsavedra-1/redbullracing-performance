@@ -1,15 +1,15 @@
 # Red Bull Racing F1 Performance Analytics + Game
 
 <p align="center">
-  <img src="docs/dashboard.gif" alt="Interactive dashboard — Three.js 3D visualization + playable F1 game" width="100%">
+  <img src="docs/dashboard.gif" alt="Interactive dashboard — frosted-glass KPI cards and charts, switching the season filter from all seasons to 2023" width="100%">
   <br>
-  <em>3D dashboard</em>
+  <em>Dashboard: 2015–2026, filterable by season</em>
 </p>
 
 <p align="center">
-  <img src="docs/game.gif" alt="Playable in-browser F1 race sim — Three.js physics game mode" width="100%">
+  <img src="docs/game.gif" alt="Playable in-browser F1 race sim — lights out from the grid, cockpit view with a working steering wheel, and a pit stop with wheel change and safe release" width="100%">
   <br>
-  <em>Playable race sim</em>
+  <em>Playable race sim: race start, cockpit view, pit stop</em>
 </p>
 
 <p align="center">
@@ -26,7 +26,7 @@ A resumable ETL pipeline that extracts Formula 1 race results and lap telemetry 
 
 ## Highlights
 
-- **Dual-source ETL** — Ergast API for race results + FastF1 for lap-by-lap telemetry, 2020–2025, resumable with adaptive backoff
+- **Dual-source ETL** — Ergast API for race results + FastF1 for lap-by-lap telemetry, 2015–2026, resumable with adaptive backoff
 - **7 statistical models** — OLS regression, Poisson MLE, and 95% t-intervals over the loaded warehouse
 - **CI-enforced quality** — 15+ post-load integrity gates plus `dbt compile` on every push
 - **Self-contained dashboard** — Three.js PBR car, 7 Plotly charts, and an embedded physics-based F1 game in one HTML file
@@ -70,7 +70,7 @@ open data/exports/dashboard.html
 |---|---|
 | `--telemetry` | Extract FastF1 lap data after load (sector times, tyre compounds, stints) |
 | `--fast` | Demo mode: 2021–2025, reduced retries/backoff |
-| `--start-year N` / `--end-year N` | Custom season range (default 2020–2025) |
+| `--start-year N` / `--end-year N` | Custom season range (default 2015–current year) |
 | `--incremental` | Upsert instead of full refresh |
 | `--skip-extract` / `--skip-load` | Run partial pipeline steps |
 
@@ -121,7 +121,7 @@ Schema DDL: `database/schema/` · Validation contracts: `scripts/schema_contract
 - **Non-empty** — `results`, `drivers`, `races` must have rows
 - **Year bounds** — no out-of-range races; all expected seasons present
 - **Uniqueness** — no duplicate PKs across dimension tables
-- **FK integrity** — no orphaned keys in `results`, `qualifying`, `pit_stops`
+- **FK integrity** — no orphaned keys in `results`, `sprint_results`, `qualifying`, `pit_stops`
 - **Non-negative** — `points`, `laps`, `grid`, `position_order`
 - **Lap data** — when `laps` is populated: time bounds (60–300 s), valid compounds, FK integrity
 

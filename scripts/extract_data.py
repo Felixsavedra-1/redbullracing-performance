@@ -333,13 +333,13 @@ class F1DataExtractor:
         label: str,
         min_rows_per_race: int = 0,
     ) -> list[dict]:
-        rows: list[dict] = []
         progress = self._load_progress(progress_file, start_year, end_year)
         races_count = sum(len(rounds_by_year.get(y) or []) for y in range(start_year, end_year + 1))
+        rebuild = False
 
         if self._output_file_empty(output_file) or not self._output_has_rows(output_file):
             self.logger.warning("%s is missing or empty; rebuilding extraction state.", output_file)
-            progress = {"years": {}, "skipped": {}}
+            rebuild = True
         elif min_rows_per_race and races_count:
             row_count = self._count_rows(output_file)
             if row_count < races_count * min_rows_per_race:
@@ -347,7 +347,14 @@ class F1DataExtractor:
                     "%s looks incomplete (%s rows for %s races); rebuilding.",
                     output_file, row_count, races_count,
                 )
-                progress = {"years": {}, "skipped": {}}
+                rebuild = True
+
+        if rebuild:
+            progress, rows = {"years": {}, "skipped": {}}, []
+        else:
+            # The caller rewrites output_file from the returned rows, so a resume must carry
+            # the rounds already on disk forward or it would truncate them.
+            rows = pd.read_csv(os.path.join(self.output_path, output_file)).to_dict("records")
 
         for year in range(start_year, end_year + 1):
             rounds = rounds_by_year.get(year) or list(range(1, 25))
@@ -377,8 +384,8 @@ class F1DataExtractor:
 
         return rows
 
-    def _parse_results_race(self, race: dict, race_id: int) -> list[dict]:
-        results = race.get("Results", [])
+    def _parse_results_race(self, race: dict, race_id: int, key: str = "Results") -> list[dict]:
+        results = race.get(key, [])
         if not isinstance(results, list):
             results = [results]
         rows = []
@@ -461,6 +468,30 @@ class F1DataExtractor:
         df = pd.DataFrame(rows)
         self._write_csv_atomic(df, "results.csv")
         self.logger.info("Extracted %s results.", len(df))
+        return df
+
+    def extract_sprint_results(
+        self, start_year: int = DEFAULT_START_YEAR, end_year: int = DEFAULT_END_YEAR
+    ) -> pd.DataFrame:
+        """Sprint results per season (sprints exist from 2021). The API caps limit at 100 and
+        pages by result rows, so a race can span two pages: page on MRData.total."""
+        self.logger.info("Extracting sprint results (%s-%s)...", start_year, end_year)
+        rows = []
+        for year in range(start_year, end_year + 1):
+            offset, total = 0, 1
+            while offset < total:
+                data = self._make_request(f"{year}/sprint", limit=100, offset=offset)
+                if not data:
+                    break
+                total = int(data["MRData"].get("total", 0))
+                for race in self._extract_table(data, "RaceTable"):
+                    race_id = int(f"{year}{int(race['round']):02d}")
+                    rows.extend(self._parse_results_race(race, race_id, key="SprintResults"))
+                offset += 100
+                time.sleep(self.base_delay)
+        df = pd.DataFrame(rows)
+        self._write_csv_atomic(df, "sprint_results.csv")
+        self.logger.info("Extracted %s sprint results.", len(df))
         return df
 
     def extract_qualifying(self, start_year: int = DEFAULT_START_YEAR, end_year: int = DEFAULT_END_YEAR) -> pd.DataFrame:
@@ -656,6 +687,7 @@ class F1DataExtractor:
             self.extract_drivers()
             self.extract_races(start_year, end_year)
             self.extract_results(start_year, end_year)
+            self.extract_sprint_results(start_year, end_year)
             self.extract_qualifying(start_year, end_year)
             if skip_pit_stops:
                 self.logger.info("Skipping pit stop extraction (--skip-pit-stops flag).")

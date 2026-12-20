@@ -13,7 +13,7 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 from schema_contracts import validate_dataframe, SCHEMA_CONTRACTS
-from constants import CONSTRUCTOR_ID
+from constants import TEAM_REFS
 
 _log = logging.getLogger("f1_analytics")
 
@@ -70,6 +70,7 @@ class F1DataLoader:
         self.source_url = source_url
         self.logger = logging.getLogger("f1_analytics")
         self._rb_driver_ids: set = set()
+        self._team_ids: set = set()
         self._connect()
         self._ensure_metadata_tables()
 
@@ -349,6 +350,12 @@ class F1DataLoader:
                    "milliseconds", "fastest_lap", "fastest_lap_rank", "fastest_lap_time",
                    "fastest_lap_speed", "status"],
                   [], {}),
+        TableSpec("sprint_results", "sprint_results_clean.csv",
+                  ["race_id", "driver_id", "constructor_id", "number", "grid", "position",
+                   "position_text", "position_order", "points", "laps", "time_result",
+                   "milliseconds", "fastest_lap", "fastest_lap_rank", "fastest_lap_time",
+                   "fastest_lap_speed", "status"],
+                  [], {}),
         TableSpec("qualifying", "qualifying_clean.csv",
                   ["race_id", "driver_id", "constructor_id", "number", "position", "q1", "q2", "q3"],
                   [], {}),
@@ -364,12 +371,18 @@ class F1DataLoader:
     ]
 
     def _filter_team(self, df: pd.DataFrame, table: str) -> pd.DataFrame:
+        """Keep the team's rows in result-type facts. The team is resolved by constructor_ref
+        (surrogate IDs are assigned at extraction, so a hard-coded ID is not stable).
+        Dimensions and pit_stops keep the full field: pit-stop z-scores need the field baseline."""
+        if table == "constructors":
+            self._team_ids = set(df.loc[df["constructor_ref"].isin(TEAM_REFS), "constructor_id"].astype(int))
+            return df
         if "constructor_id" in df.columns:
-            df = df[df["constructor_id"] == CONSTRUCTOR_ID].copy()
+            df = df[df["constructor_id"].isin(self._team_ids)].copy()
             if table == "results":
                 self._rb_driver_ids = set(df["driver_id"].dropna().astype(int))
             return df
-        if table in ("pit_stops", "driver_standings"):
+        if table == "driver_standings":
             if not self._rb_driver_ids:
                 self.logger.warning(
                     "Skipping %s: driver ID list is empty — results must be loaded first.", table

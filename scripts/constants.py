@@ -1,6 +1,6 @@
 import datetime
 
-DEFAULT_START_YEAR = 2020
+DEFAULT_START_YEAR = 2015
 DEFAULT_END_YEAR = datetime.date.today().year
 DNF_POSITION_ORDER = 999
 

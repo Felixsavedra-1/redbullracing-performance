@@ -3,11 +3,10 @@ Capture a cinematic widescreen GIF of the dashboard.
 Usage: python scripts/capture_dashboard_gif.py
 Output: docs/dashboard.gif
 
-The dashboard scrolls through a 2.39:1 anamorphic letterbox slot (a short, wide
-viewport) for a cinemascope feel. Frames are captured at 2x device scale for
-crisp text, then encoded with a two-pass ffmpeg palettegen/paletteuse pipeline
-(256-color per-scene palette + dithering) for vivid, band-free output.
-Requires ffmpeg on PATH.
+The GIF opens on the all-seasons view, switches the season filter to one year, then
+scrolls the page through a 2.39:1 anamorphic letterbox slot (a short, wide viewport)
+for a cinemascope feel. Frames are captured at 2x device scale for crisp text, then
+encoded with gifski. Requires gifski on PATH.
 """
 import shutil
 import subprocess
@@ -33,13 +32,12 @@ VIEWPORT_H = 628
 DEVICE_SCALE = 2
 
 TARGET_FRAMES = 84
+HOLD_FRAMES = 16
+SWITCH_FRAMES = 26
+SHOWCASE_SEASON = "2023"
 RAMP_FRAC = 0.18
 FRAME_MS = 60
 TARGET_W = 1200
-TARGET_H = 502
-# Rational framerate so GIF centisecond rounding lands on the exact FRAME_MS
-# delay (e.g. 1000/60 → 6cs = 60ms); a plain int would truncate to 50ms.
-FPS_ARG = f"1000/{FRAME_MS}"
 
 
 def build_scroll_sequence(frames=TARGET_FRAMES):
@@ -62,34 +60,29 @@ def build_scroll_sequence(frames=TARGET_FRAMES):
     return [c / cum[-1] for c in cum]
 
 
-def encode_gif(frame_dir: Path):
-    """Two-pass ffmpeg encode: build an optimized palette, then apply it."""
-    pattern = str(frame_dir / "f%04d.png")
-    palette = frame_dir / "palette.png"
-    scale = f"scale={TARGET_W}:{TARGET_H}:flags=lanczos"
-
+def encode_gif(frame_dir: Path, out_path: Path = OUT_PATH, frame_ms: int = FRAME_MS,
+               width: int = TARGET_W, quality: int = 90):
+    """gifski picks per-frame palettes with temporal dithering: far smaller than an
+    ffmpeg palettegen encode at the same quality."""
+    frames = sorted(str(f) for f in frame_dir.glob("f*.png"))
     subprocess.run(
-        ["ffmpeg", "-y", "-framerate", FPS_ARG, "-i", pattern,
-         "-vf", f"{scale},palettegen=max_colors=256:stats_mode=diff",
-         str(palette)],
-        check=True, capture_output=True,
-    )
-    subprocess.run(
-        ["ffmpeg", "-y", "-framerate", FPS_ARG, "-i", pattern, "-i", str(palette),
-         "-lavfi", f"{scale}[x];[x][1:v]paletteuse=dither=sierra2_4a:diff_mode=rectangle",
-         "-loop", "0", str(OUT_PATH)],
+        ["gifski", "--fps", f"{1000 / frame_ms:g}", "--width", str(width),
+         "--quality", str(quality), "-o", str(out_path), *frames],
         check=True, capture_output=True,
     )
 
 
-def main():
+def require_tools():
     if not HTML_PATH.exists():
         _log.error("%s not found. Run: python scripts/run_analysis.py --export", HTML_PATH)
         sys.exit(1)
-
-    if shutil.which("ffmpeg") is None:
-        _log.error("ffmpeg not found on PATH. Install it (e.g. `brew install ffmpeg`).")
+    if shutil.which("gifski") is None:
+        _log.error("gifski not found on PATH. Install it (e.g. `brew install gifski`).")
         sys.exit(1)
+
+
+def main():
+    require_tools()
 
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     url = HTML_PATH.as_uri()
@@ -113,23 +106,33 @@ def main():
             max_scroll = max(page_h - VIEWPORT_H, 1)
             _log.info("Page height: %dpx  max_scroll: %dpx", page_h, max_scroll)
 
-            scroll_seq = build_scroll_sequence()
-            total = len(scroll_seq)
-
-            for idx, frac in enumerate(scroll_seq):
-                scroll_y = int(frac * max_scroll)
-                page.evaluate(f"window.scrollTo(0, {scroll_y})")
-                page.wait_for_timeout(18)
-
+            def shoot(idx):
                 page.screenshot(path=str(frame_dir / f"f{idx:04d}.png"), type="png")
 
-                if (idx + 1) % 10 == 0 or idx == total - 1:
-                    _log.info("  Captured %d/%d frames (scroll=%dpx)", idx + 1, total, scroll_y)
+            # Open on the all-seasons view, then switch the season filter so the KPIs
+            # and charts visibly re-render before the scroll-through.
+            idx = 0
+            for _ in range(HOLD_FRAMES):
+                page.wait_for_timeout(FRAME_MS)
+                shoot(idx)
+                idx += 1
+            page.select_option("#season", SHOWCASE_SEASON)
+            for _ in range(SWITCH_FRAMES):
+                page.wait_for_timeout(FRAME_MS)
+                shoot(idx)
+                idx += 1
+
+            for frac in build_scroll_sequence():
+                page.evaluate(f"window.scrollTo(0, {int(frac * max_scroll)})")
+                page.wait_for_timeout(18)
+                shoot(idx)
+                idx += 1
+            total = idx
+            _log.info("Captured %d frames", total)
 
             browser.close()
 
-        _log.info("Encoding GIF (ffmpeg, %dms/frame, %dx%d, 256-color) → %s",
-                  FRAME_MS, TARGET_W, TARGET_H, OUT_PATH)
+        _log.info("Encoding GIF (gifski, %dms/frame, %dpx wide) → %s", FRAME_MS, TARGET_W, OUT_PATH)
         encode_gif(frame_dir)
 
     size_mb = OUT_PATH.stat().st_size / 1_048_576

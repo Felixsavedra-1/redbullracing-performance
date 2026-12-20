@@ -127,6 +127,7 @@ def pit_stop_efficiency(
     engine: Engine,
     team_refs: list[str] = TEAM_REFS,
     min_stops: int = 5,
+    year: int | None = None,
 ) -> pd.DataFrame:
     """
     Z-score each stop against the season field distribution, return per-driver aggregates.
@@ -134,6 +135,7 @@ def pit_stop_efficiency(
     Stops outside [15 s, 60 s] dropped — safety-car pits and data errors skew the baseline.
     """
     placeholders, params = ref_params(team_refs)
+    params["year"] = year
     sql = f"""
     WITH season_stats AS (
         SELECT
@@ -158,6 +160,7 @@ def pit_stop_efficiency(
     JOIN drivers da       ON p.driver_id         = da.driver_id
     WHERE c.constructor_ref IN ({placeholders})
       AND p.milliseconds BETWEEN {PIT_STOP_MIN_MS} AND {PIT_STOP_MAX_MS}
+      AND (:year IS NULL OR ra.year = :year)
     """
     try:
         with engine.connect() as conn:
@@ -206,6 +209,7 @@ def dnf_rate_model(
     engine: Engine,
     team_refs: list[str] = TEAM_REFS,
     min_races: int = 10,
+    year: int | None = None,
 ) -> pd.DataFrame:
     """
     Poisson MLE for DNF rate per driver with exact 95% confidence intervals.
@@ -214,6 +218,7 @@ def dnf_rate_model(
     """
     placeholders, params = ref_params(team_refs)
     params["min_races"] = min_races
+    params["year"] = year
     sql = f"""
     SELECT
         COALESCE(da.forename, '') || ' ' || COALESCE(da.surname, '') AS driver,
@@ -222,7 +227,9 @@ def dnf_rate_model(
     FROM results r
     JOIN drivers da     ON r.driver_id        = da.driver_id
     JOIN constructors c ON r.constructor_id   = c.constructor_id
+    JOIN races ra       ON r.race_id          = ra.race_id
     WHERE c.constructor_ref IN ({placeholders})
+      AND (:year IS NULL OR ra.year = :year)
     GROUP BY r.driver_id, da.forename, da.surname
     HAVING races >= :min_races
     """

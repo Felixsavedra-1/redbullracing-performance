@@ -175,17 +175,20 @@ class F1DataTransformer:
         self.logger.info("Transformed %s races.", len(df))
         return df
 
-    def transform_results(self) -> pd.DataFrame:
+    def _transform_results_like(self, filename: str, out_filename: str) -> pd.DataFrame:
+        """Shared cleaning for race and sprint results. Unclassified finishes get the DNF
+        sentinel: a non-numeric position_text (R/D/W/N/F), or status Disqualified (the API
+        gives post-race DSQs a numeric place, e.g. Spa 2024)."""
         results_columns = [
             "race_id", "driver_ref", "constructor_ref", "number", "grid",
             "position", "position_text", "position_order", "points", "laps",
             "time_result", "milliseconds", "fastest_lap", "fastest_lap_rank",
             "fastest_lap_time", "fastest_lap_speed", "status",
         ]
-        df = self._read_csv_safe("results.csv")
+        df = self._read_csv_safe(filename)
         if df is None:
             empty = pd.DataFrame(columns=results_columns)
-            empty.to_csv(f"{self.processed_path}results_clean.csv", index=False)
+            empty.to_csv(f"{self.processed_path}{out_filename}", index=False)
             return empty
 
         df = self._apply_ref_map(df, "driver_ref", "driver_id", "drivers.csv")
@@ -199,7 +202,8 @@ class F1DataTransformer:
         else:
             df["position_text"] = ""
 
-        for col in ["points", "laps", "number", "fastest_lap", "fastest_lap_rank"]:
+        df["points"] = pd.to_numeric(df.get("points", 0), errors="coerce").fillna(0.0).astype(float)
+        for col in ["laps", "number", "fastest_lap", "fastest_lap_rank"]:
             if col in df.columns:
                 df[col] = df[col].fillna(0).astype(int)
 
@@ -224,10 +228,18 @@ class F1DataTransformer:
         df["position_order"] = pd.to_numeric(
             df["position_order"], errors="coerce"
         ).fillna(DNF_POSITION_ORDER).astype(int)
+        unclassified = ~df["position_text"].str.fullmatch(r"\d+") | (df["status"] == "Disqualified")
+        df.loc[unclassified, "position_order"] = DNF_POSITION_ORDER
 
-        df.to_csv(f"{self.processed_path}results_clean.csv", index=False)
-        self.logger.info("Transformed %s results.", len(df))
+        df.to_csv(f"{self.processed_path}{out_filename}", index=False)
+        self.logger.info("Transformed %s rows from %s.", len(df), filename)
         return df
+
+    def transform_results(self) -> pd.DataFrame:
+        return self._transform_results_like("results.csv", "results_clean.csv")
+
+    def transform_sprint_results(self) -> pd.DataFrame:
+        return self._transform_results_like("sprint_results.csv", "sprint_results_clean.csv")
 
     def transform_qualifying(self) -> pd.DataFrame:
         qualifying_columns = [
@@ -314,6 +326,7 @@ class F1DataTransformer:
             self.transform_drivers()
             self.transform_races()
             self.transform_results()
+            self.transform_sprint_results()
             self.transform_qualifying()
             self.transform_pit_stops()
             self.transform_standings()

@@ -103,6 +103,32 @@ CREATE TABLE results (
     FOREIGN KEY (constructor_id) REFERENCES constructors(constructor_id)
 );
 
+-- Sprint race results (2021+), same shape as results
+CREATE TABLE sprint_results (
+    sprint_result_id INT PRIMARY KEY AUTO_INCREMENT,
+    race_id INT NOT NULL,
+    driver_id INT NOT NULL,
+    constructor_id INT NOT NULL,
+    number INT,
+    grid INT,
+    position INT,
+    position_text VARCHAR(10),
+    position_order INT CHECK (position_order >= 0),
+    points DECIMAL(5, 2) CHECK (points >= 0),
+    laps INT CHECK (laps >= 0),
+    time_result VARCHAR(50),
+    milliseconds BIGINT,
+    fastest_lap INT,
+    fastest_lap_rank INT,
+    fastest_lap_time VARCHAR(20),
+    fastest_lap_speed VARCHAR(20),
+    status VARCHAR(50),
+    UNIQUE KEY uq_sprint_results_race_driver_constructor (race_id, driver_id, constructor_id),
+    FOREIGN KEY (race_id) REFERENCES races(race_id),
+    FOREIGN KEY (driver_id) REFERENCES drivers(driver_id),
+    FOREIGN KEY (constructor_id) REFERENCES constructors(constructor_id)
+);
+
 -- 8. PIT STOPS TABLE
 CREATE TABLE pit_stops (
     pit_stop_id INT PRIMARY KEY AUTO_INCREMENT,
@@ -190,6 +216,8 @@ CREATE INDEX idx_races_circuit ON races(circuit_id);
 CREATE INDEX idx_results_race ON results(race_id);
 CREATE INDEX idx_results_driver ON results(driver_id);
 CREATE INDEX idx_results_constructor ON results(constructor_id);
+CREATE INDEX idx_sprint_results_race ON sprint_results(race_id);
+CREATE INDEX idx_sprint_results_driver ON sprint_results(driver_id);
 CREATE INDEX idx_qualifying_race ON qualifying(race_id);
 CREATE INDEX idx_qualifying_driver ON qualifying(driver_id);
 CREATE INDEX idx_pit_stops_race ON pit_stops(race_id);

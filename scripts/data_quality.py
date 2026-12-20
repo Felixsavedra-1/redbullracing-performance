@@ -55,6 +55,8 @@ def run_quality_checks(
         ("results",   "race_id",        "races"),
         ("results",   "driver_id",      "drivers"),
         ("results",   "constructor_id", "constructors"),
+        ("sprint_results", "race_id",   "races"),
+        ("sprint_results", "driver_id", "drivers"),
         ("qualifying", "race_id",        "races"),
         ("pit_stops", "race_id",        "races"),
     ]:
@@ -71,9 +73,9 @@ def run_quality_checks(
         "results_position_order_consistency",
         f"""
         SELECT COUNT(*) AS value FROM results
-        WHERE position IS NOT NULL
-          AND CAST(position AS INTEGER) BETWEEN 1 AND 20
-          AND position_order = {DNF_POSITION_ORDER}
+        WHERE position_order = {DNF_POSITION_ORDER}
+          AND position_text NOT IN ('R', 'D', 'W', 'N', 'F', 'E', '')
+          AND status <> 'Disqualified'
         """,
     )
 

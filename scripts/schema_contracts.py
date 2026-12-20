@@ -101,6 +101,25 @@ SCHEMA_CONTRACTS: dict[str, dict[str, list[str]]] = {
             "position_order": ("min", 0),
         },
     },
+    "sprint_results": {
+        "required": [
+            "race_id", "driver_id", "constructor_id", "number", "grid",
+            "position", "position_text", "position_order", "points", "laps",
+            "time_result", "milliseconds", "fastest_lap", "fastest_lap_rank",
+            "fastest_lap_time", "fastest_lap_speed", "status",
+        ],
+        "numeric": [
+            "race_id", "driver_id", "constructor_id", "number", "grid",
+            "position", "position_order", "points", "laps",
+            "milliseconds", "fastest_lap", "fastest_lap_rank",
+        ],
+        "string": ["position_text", "time_result", "fastest_lap_time", "fastest_lap_speed", "status"],
+        "constraints": {
+            "points": ("min", 0),
+            "laps": ("min", 0),
+            "position_order": ("min", 0),
+        },
+    },
     "qualifying": {
         "required": [
             "race_id",

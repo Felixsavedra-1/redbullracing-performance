@@ -1,4 +1,5 @@
 import base64
+import json
 import logging
 import os
 import sys
@@ -7,6 +8,7 @@ from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
+from plotly.offline import get_plotlyjs_version
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
@@ -24,11 +26,10 @@ _LOGO_PATH = os.path.normpath(
 )
 
 _BG         = "#000000"
-_BG_CARD    = "#0B0A08"
 _BG_HOVER   = "#16140F"
-_GRID       = "#1A1814"
-_GRID_SOFT  = "#141210"
-_ZERO_LINE  = "#26231C"
+_GRID       = "rgba(255,255,255,0.10)"
+_GRID_SOFT  = "rgba(255,255,255,0.05)"
+_ZERO_LINE  = "rgba(255,255,255,0.14)"
 _TICK       = "#6A7176"
 _FONT_COLOR = "#ECE5D5"
 _FONT       = "'Inter', 'Helvetica Neue', Arial, sans-serif"
@@ -43,11 +44,18 @@ _STATUS_OK  = "#B3122B"
 _SPIKE      = "#6A7176"
 _GLOW       = "#B3122B"
 
+# Palette slots are reused only by drivers who never shared a season, so team-mates
+# are always distinguishable (e.g. 2016 Ricciardo/Kvyat/Verstappen, 2019 Gasly/Albon).
 _DRIVER_COLORS = {
     "Verstappen": "#B3122B",
+    "Ricciardo":  "#ECE5D5",
+    "Kvyat":      "#6A7176",
+    "Gasly":      "#9DA3A8",
+    "Albon":      "#1E41FF",
     "Pérez":      "#ECE5D5",
     "Tsunoda":    "#9DA3A8",
     "Lawson":     "#1E41FF",
+    "Hadjar":     "#ECE5D5",
 }
 _FALLBACK_COLORS = ["#B3122B", "#ECE5D5", "#9DA3A8", "#1E41FF", "#6A7176"]
 
@@ -69,7 +77,8 @@ _HTML_TEMPLATE = """\
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
-<title>PLACEHOLDER_TITLE · F1 Performance Analytics</title>
+<title>PLACEHOLDER_TITLE · Red Bull F1 Analytics</title>
+<script src="https://cdn.plot.ly/plotly-PLACEHOLDER_PLOTLYJS.min.js" charset="utf-8"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <!-- Post-processing (r128 examples/js, pinned) — load order matters; failures are tolerated at runtime -->
 <script src="https://unpkg.com/three@0.128.0/examples/js/shaders/CopyShader.js"></script>
@@ -81,7 +90,7 @@ _HTML_TEMPLATE = """\
 <script src="https://unpkg.com/three@0.128.0/examples/js/postprocessing/AfterimagePass.js"></script>
 <script src="https://unpkg.com/three@0.128.0/examples/js/shaders/GammaCorrectionShader.js"></script>
 <style>
-:root{--bg:#000;--bg-card:#0B0A08;--bg-hover:#16140F;--accent:#B3122B;--accent-soft:rgba(179,18,43,.14);--text:#ECE5D5;--dim:#7E858B;--neutral:#9DA3A8;--positive:#1E41FF;--border:#1A1814;--line:#26231C;--elev-1:#0E0D0A;--elev-2:#080706;--glow:rgba(179,18,43,.12);--hair:rgba(236,229,213,.05);--font:'Inter','Helvetica Neue','Helvetica',Arial,sans-serif;--mono:'Space Mono','SFMono-Regular',ui-monospace,Menlo,Consolas,monospace}
+:root{--glass-bg:rgba(255,255,255,.045);--glass-bg-2:rgba(255,255,255,.03);--glass-border:rgba(255,255,255,.09);--glass-hi:rgba(255,255,255,.14);--blur:blur(28px) saturate(160%);--radius:22px;--bg:#000;--bg-card:#0B0A08;--bg-hover:#16140F;--accent:#B3122B;--accent-soft:rgba(179,18,43,.14);--text:#ECE5D5;--dim:#7E858B;--neutral:#9DA3A8;--positive:#1E41FF;--border:#1A1814;--line:#26231C;--elev-1:#0E0D0A;--elev-2:#080706;--glow:rgba(179,18,43,.12);--hair:rgba(236,229,213,.05);--font:'Inter','Helvetica Neue','Helvetica',Arial,sans-serif;--mono:'Space Mono','SFMono-Regular',ui-monospace,Menlo,Consolas,monospace}
 *{margin:0;padding:0;box-sizing:border-box}
 ::selection{background:rgba(179,18,43,.45);color:#fff}
 html{scrollbar-color:#26231C #000;scrollbar-width:thin}
@@ -90,136 +99,79 @@ html{scrollbar-color:#26231C #000;scrollbar-width:thin}
 ::-webkit-scrollbar-thumb{background:#1A1814;border:2px solid #000;border-radius:5px}
 ::-webkit-scrollbar-thumb:hover{background:#26231C}
 body{background:#000;color:var(--text);font-family:var(--font);min-height:100vh;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
-body::before{content:'';position:fixed;inset:0;z-index:1;pointer-events:none;background:radial-gradient(circle,rgba(236,229,213,.045) 1px,transparent 1.4px) 0 0/26px 26px;mask-image:radial-gradient(ellipse at 50% 16%,rgba(0,0,0,.6),transparent 70%);-webkit-mask-image:radial-gradient(ellipse at 50% 16%,rgba(0,0,0,.6),transparent 70%)}
-.status-bar{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;padding:11px 44px;background:rgba(0,0,0,.74);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border-bottom:1px solid var(--border);font-size:.58rem;letter-spacing:.18em;text-transform:uppercase;color:var(--dim);position:sticky;top:0;z-index:100}
-.sb-mark{justify-self:start;font-family:var(--mono);font-size:.86rem;letter-spacing:.14em;color:var(--text);text-transform:none}
+body::before{content:'';position:fixed;inset:-20%;z-index:-1;pointer-events:none;background:radial-gradient(38% 34% at 18% 22%,rgba(179,18,43,.30),transparent 70%),radial-gradient(34% 32% at 82% 30%,rgba(30,65,255,.24),transparent 70%),radial-gradient(40% 36% at 60% 82%,rgba(179,18,43,.16),transparent 70%),radial-gradient(30% 30% at 28% 78%,rgba(157,163,168,.08),transparent 70%);animation:ambient 60s ease-in-out infinite alternate}
+@keyframes ambient{0%{transform:translate3d(0,0,0) scale(1)}50%{transform:translate3d(3%,-2%,0) scale(1.05)}100%{transform:translate3d(-2%,3%,0) scale(1)}}
+.glass{background:var(--glass-bg);backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);border:1px solid var(--glass-border);border-radius:var(--radius);box-shadow:inset 0 1px 0 var(--glass-hi),0 24px 60px -28px rgba(0,0,0,.85);position:relative}
+.glass::after{content:'';position:absolute;inset:0;border-radius:inherit;padding:1px;pointer-events:none;background:linear-gradient(145deg,rgba(255,255,255,.22),rgba(255,255,255,0) 34%,rgba(255,255,255,0) 70%,rgba(255,255,255,.06));-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude}
+.status-bar{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;margin:14px 28px 0;padding:9px 22px;border-radius:999px;font-size:.6rem;letter-spacing:.14em;text-transform:uppercase;color:var(--dim);position:sticky;top:14px;z-index:100;background:rgba(18,16,14,.42)}
+.sb-left{justify-self:start;display:inline-flex;align-items:center;gap:14px}
+.season-pick{position:relative;display:inline-flex}
+.season-pick::after{content:'';position:absolute;right:12px;top:50%;width:6px;height:6px;margin-top:-5px;border-right:1.5px solid var(--dim);border-bottom:1.5px solid var(--dim);transform:rotate(45deg);pointer-events:none}
+#season{appearance:none;-webkit-appearance:none;font:600 .74rem var(--font);letter-spacing:.02em;color:var(--text);background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.14);border-radius:999px;padding:6px 30px 6px 14px;cursor:pointer;box-shadow:inset 0 1px 0 rgba(255,255,255,.12);transition:background .2s,border-color .2s}
+#season:hover{background:rgba(255,255,255,.11);border-color:rgba(255,255,255,.22)}
+#season:focus-visible{outline:2px solid var(--positive);outline-offset:2px}
+#season option{background:#111;color:var(--text)}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.plot{min-height:200px}
+.sb-mark{font-family:var(--font);font-weight:600;font-size:.8rem;letter-spacing:.04em;color:var(--text);text-transform:none}
 .sb-meta{justify-self:end;display:inline-flex;align-items:center;gap:10px}
-.sb-dot{width:5px;height:5px;border-radius:50%;background:var(--accent);flex-shrink:0}
 .sb-label{color:var(--dim)}
-.sb-val{color:var(--text);font-weight:700;font-family:var(--mono);letter-spacing:.06em}
-.sb-sep{color:#282C2E}
-.sb-rec{display:inline-flex;align-items:center;gap:6px;color:var(--accent);font-weight:700}
-.sb-rec b{width:5px;height:5px;border-radius:50%;background:var(--accent)}
+.sb-val{color:var(--text);font-weight:700;font-family:var(--mono);letter-spacing:.04em}
 .brand-badge{display:flex;flex-direction:column;gap:3px;padding:8px 14px;background:linear-gradient(180deg,rgba(11,10,8,.78),rgba(8,7,6,.86));backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1px solid rgba(214,32,63,.18);border-radius:7px;box-shadow:0 0 0 1px rgba(214,32,63,.10),0 10px 30px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.05)}
 .brand-name{font-family:var(--font);font-size:.74rem;font-weight:700;letter-spacing:.12em;color:var(--text);line-height:1;text-transform:none}
-.brand-viz{justify-self:center;width:72px;height:40px;opacity:.95;border:1px solid var(--line);border-radius:2px;background:linear-gradient(180deg,#0E0D0A,#000)}
-.sysbar{display:flex;justify-content:center;align-items:center;gap:18px;flex-wrap:wrap;padding:2px 44px 16px;font-size:.58rem;letter-spacing:.18em;text-transform:uppercase;color:var(--dim)}
+.brand-viz{justify-self:center;width:64px;height:34px;opacity:.85;border-radius:8px}
 .brand-badge.in-game{position:fixed;top:12px;left:12px;z-index:10002;pointer-events:none}
-header{padding:56px 44px 40px;border-bottom:1px solid var(--border);background:#000;position:relative;overflow:hidden}
-.hd-team{font-size:.62rem;font-weight:600;letter-spacing:.24em;color:var(--dim);text-transform:uppercase;margin-bottom:14px;display:flex;align-items:center;gap:10px}
-.hd-team::before{content:'';width:18px;height:1px;background:var(--accent)}
-.hd-ghost{position:absolute;right:38px;bottom:-14px;font-family:var(--mono);font-size:7rem;font-weight:700;line-height:1;letter-spacing:-.04em;color:transparent;-webkit-text-stroke:1px rgba(236,229,213,.07);pointer-events:none;user-select:none;white-space:nowrap}
-h1{font-size:2.6rem;font-weight:700;letter-spacing:-.03em;line-height:1.04}
+header{padding:8px 44px 36px;text-align:center}
+.hd-team{font-size:.66rem;font-weight:500;letter-spacing:.2em;color:var(--dim);text-transform:uppercase;margin-bottom:12px}
+h1{font-size:2.5rem;font-weight:700;letter-spacing:-.03em;line-height:1.05}
 h1 span.accent{color:var(--accent)}
-.sub{color:var(--dim);font-size:.72rem;font-weight:500;letter-spacing:.16em;margin-top:14px;text-transform:uppercase}
-.hero{display:grid;grid-template-columns:1fr 1fr;align-items:stretch;border-bottom:1px solid var(--border)}
-.hero .cluster{border-bottom:none;border-right:1px solid var(--border);display:flex;flex-direction:column;justify-content:center}
-.hero .car-viewer{border-bottom:none}
-.hero .cluster-body{grid-template-columns:1fr;gap:30px;align-items:start}
-.hero .gauges{justify-content:space-between}
-.cluster{position:relative;border-bottom:1px solid var(--border);background:#000;padding:38px 44px 42px;overflow:hidden}
-/* faint HUD grid backdrop */
-.cluster::before{content:'';position:absolute;inset:0;pointer-events:none;z-index:0;background:linear-gradient(rgba(236,229,213,.025) 1px,transparent 1px) 0 0/100% 30px,linear-gradient(90deg,rgba(236,229,213,.025) 1px,transparent 1px) 0 0/30px 100%,radial-gradient(ellipse at 28% 50%,rgba(179,18,43,.06),transparent 60%);-webkit-mask:linear-gradient(#000,#000);opacity:.7}
-/* 4 corner brackets — targeting frame */
-.cluster::after{content:'';position:absolute;inset:14px;pointer-events:none;z-index:0;background:linear-gradient(var(--accent),var(--accent)) 0 0/18px 1px,linear-gradient(var(--accent),var(--accent)) 0 0/1px 18px,linear-gradient(var(--accent),var(--accent)) 100% 0/18px 1px,linear-gradient(var(--accent),var(--accent)) 100% 0/1px 18px,linear-gradient(var(--accent),var(--accent)) 0 100%/18px 1px,linear-gradient(var(--accent),var(--accent)) 0 100%/1px 18px,linear-gradient(var(--accent),var(--accent)) 100% 100%/18px 1px,linear-gradient(var(--accent),var(--accent)) 100% 100%/1px 18px;background-repeat:no-repeat;opacity:.45}
-.cluster-hd{display:flex;align-items:center;gap:12px;font-size:.56rem;font-weight:600;letter-spacing:.26em;color:var(--dim);text-transform:uppercase;margin-bottom:28px;font-family:var(--font);position:relative;z-index:2}
-.cluster-hd>.dot{width:6px;height:6px;background:var(--accent);flex-shrink:0;animation:hdPulse 2.4s ease-in-out infinite}
-@keyframes hdPulse{0%,100%{opacity:1;box-shadow:0 0 8px rgba(179,18,43,.9)}50%{opacity:.45;box-shadow:0 0 2px rgba(179,18,43,.3)}}
-.cluster-hd>.ln{flex:1;height:1px;background:linear-gradient(90deg,var(--border),transparent)}
-.cluster-hd>.tag{font-family:var(--mono);color:var(--accent);letter-spacing:.10em}
-.cluster-body{display:grid;grid-template-columns:auto 1fr;gap:42px;align-items:center;position:relative;z-index:2}
-.gauges{display:flex;gap:28px;flex-shrink:0}
-.gauge{display:flex;flex-direction:column;align-items:center;animation:fadeUp .6s ease both}
-.gauge:nth-child(2){animation-delay:.08s}.gauge:nth-child(3){animation-delay:.16s}
-.g-ring{position:relative;width:124px;height:124px}
-.g-ring::before{content:'';position:absolute;inset:-14px;border-radius:50%;background:radial-gradient(circle,rgba(179,18,43,.10),transparent 68%);pointer-events:none;animation:gHalo 5s ease-in-out infinite}
-@keyframes gHalo{0%,100%{opacity:.5}50%{opacity:1}}
+.scope{display:inline-block;margin-top:16px;padding:6px 16px;border-radius:999px;font:600 .9rem var(--font);letter-spacing:.01em;color:var(--text);background:rgba(30,65,255,.16);border:1px solid rgba(30,65,255,.45)}
+.sub{color:var(--dim);font-size:.8rem;font-weight:400;letter-spacing:.02em;margin-top:12px}
+.hero{display:grid;grid-template-columns:1fr 1fr;gap:28px;padding:0 44px}
+.cluster{padding:30px 32px 32px;display:flex;flex-direction:column;justify-content:center}
+.cluster-hd{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:26px}
+.cluster-hd h2{font-size:1rem;font-weight:600;letter-spacing:-.01em;color:var(--text)}
+.cluster-hd span{font-size:.72rem;color:var(--dim)}
+.cluster-body{display:grid;grid-template-columns:1fr;gap:28px}
+.gauges{display:flex;justify-content:space-around;gap:20px}
+.gauge{display:flex;flex-direction:column;align-items:center}
+.g-ring{position:relative;width:112px;height:112px}
 .g-ring svg{position:absolute;inset:0;transform:rotate(-90deg)}
-/* counter-rotating segmented holo rings — irregular arc fragments at independent speeds */
-.g-seg,.g-seg2,.g-coil,.g-flow{transform-box:fill-box;transform-origin:center}
-.g-seg{fill:none;stroke:var(--accent);stroke-width:1.5;opacity:.55;animation:gSpin 34s linear infinite}
-.g-seg2{fill:none;stroke:var(--neutral);stroke-width:1;opacity:.35;animation:gSpinR 52s linear infinite}
-/* inner reactor coil — chunky segments, slow counter-rotation */
-.g-coil{fill:none;stroke:var(--accent);stroke-width:2.5;opacity:.26;animation:gSpinR 18s linear infinite}
-/* energy circulating along the gauge ring */
-.g-flow{fill:none;stroke:var(--text);stroke-width:7;stroke-dasharray:2.5 35;stroke-linecap:round;opacity:.28;mix-blend-mode:screen;animation:gFlow 2.8s linear infinite}
-@keyframes gFlow{to{stroke-dashoffset:-37.5}}
-.gauge:hover .g-seg{animation-duration:7s}
-.gauge:hover .g-seg2{animation-duration:11s}
-/* steady reactor-core glow — bone-hot centre, crimson falloff, slow breathing */
-.g-core{position:absolute;inset:33px;border-radius:50%;pointer-events:none;background:radial-gradient(circle,rgba(236,229,213,.18),rgba(179,18,43,.20) 38%,rgba(179,18,43,.05) 62%,transparent 72%);animation:gCore 4.2s ease-in-out infinite}
-@keyframes gCore{0%,100%{opacity:.65;transform:scale(.98)}50%{opacity:1;transform:scale(1.02)}}
-@keyframes gSpin{to{transform:rotate(360deg)}}
-@keyframes gSpinR{to{transform:rotate(-360deg)}}
-.g-val{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-family:var(--mono);font-size:1.55rem;font-weight:700;color:var(--text);letter-spacing:-.02em;font-variant-numeric:tabular-nums;text-shadow:0 0 12px rgba(179,18,43,.55),0 0 2px rgba(236,229,213,.4);z-index:2}
-.g-val small{font-size:.72rem;color:var(--dim);margin-left:1px;font-weight:400;text-shadow:none}
-.g-lbl{margin-top:11px;font-size:.50rem;font-weight:600;letter-spacing:.18em;color:var(--dim);text-transform:uppercase;text-align:center}
-.g-track{fill:none;stroke:#16140F}
-.g-arc{fill:none;stroke:var(--accent);stroke-linecap:round;filter:drop-shadow(0 0 4px rgba(179,18,43,.65));transition:stroke-dashoffset 1.3s cubic-bezier(.16,1,.3,1)}
-.g-tick{fill:none;stroke:#26231C;stroke-width:4}
-.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:1px;background:var(--border);border:1px solid var(--border);border-radius:6px;overflow:hidden}
-.kpi{background:var(--elev-1);padding:16px 17px;position:relative;transition:background .18s;animation:fadeUp .55s ease both}
-.kpi:nth-child(n+2){animation-delay:.05s}.kpi:nth-child(n+5){animation-delay:.12s}
-.kpi:hover{background:var(--bg-hover)}
-.kpi::before{content:'';position:absolute;left:0;top:0;bottom:0;width:2px;background:var(--accent);transform:scaleY(0);transform-origin:top;transition:transform .28s cubic-bezier(.16,1,.3,1)}
-.kpi:hover::before{transform:scaleY(1)}
-.kpi::after{content:'';position:absolute;top:12px;right:12px;width:3px;height:3px;border-radius:50%;background:var(--accent);box-shadow:0 0 5px rgba(179,18,43,.8);animation:kpiPulse 3.2s ease-in-out infinite}
-@keyframes kpiPulse{0%,100%{opacity:.9}50%{opacity:.22}}
-.kpi:nth-child(2)::after{animation-delay:.3s}.kpi:nth-child(3)::after{animation-delay:.6s}.kpi:nth-child(4)::after{animation-delay:.9s}.kpi:nth-child(5)::after{animation-delay:1.2s}.kpi:nth-child(6)::after{animation-delay:.5s}.kpi:nth-child(7)::after{animation-delay:1.5s}.kpi:nth-child(8)::after{animation-delay:.8s}
+.g-val{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-family:var(--mono);font-size:1.45rem;font-weight:700;color:var(--text);letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.g-val small{font-size:.7rem;color:var(--dim);margin-left:1px;font-weight:400}
+.g-lbl{margin-top:10px;font-size:.72rem;font-weight:500;color:var(--dim);text-align:center}
+.g-track{fill:none;stroke:rgba(255,255,255,.07)}
+.g-arc{fill:none;stroke:var(--accent);stroke-linecap:round;transition:stroke-dashoffset 1.3s cubic-bezier(.16,1,.3,1)}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.kpi{background:var(--glass-bg-2);border:1px solid rgba(255,255,255,.06);border-radius:14px;padding:15px 16px;transition:background .2s,border-color .2s}
+.kpi:hover{background:rgba(255,255,255,.06);border-color:rgba(255,255,255,.12)}
 .kpi-top{display:flex;align-items:baseline;gap:4px}
-.kpi-val{font-family:var(--mono);font-size:1.3rem;font-weight:700;color:var(--text);letter-spacing:-.01em;line-height:1;font-variant-numeric:tabular-nums}
-.kpi-unit{font-size:.5rem;color:var(--dim);letter-spacing:.12em;text-transform:uppercase}
-.kpi-lbl{font-size:.5rem;color:var(--dim);font-weight:500;letter-spacing:.14em;margin-top:9px;text-transform:uppercase}
-.ticker{position:relative;border-bottom:1px solid var(--border);background:#040406;overflow:hidden;white-space:nowrap}
-.ticker::before,.ticker::after{content:'';position:absolute;top:0;bottom:0;width:60px;z-index:2;pointer-events:none}
-.ticker::before{left:0;background:linear-gradient(90deg,#040406,transparent)}
-.ticker::after{right:0;background:linear-gradient(270deg,#040406,transparent)}
-.ticker-track{display:inline-flex;align-items:center;will-change:transform;animation:tickerScroll 42s linear infinite}
-.ticker:hover .ticker-track{animation-play-state:paused}
-.ticker-item{display:inline-flex;align-items:center;gap:8px;padding:8px 22px;font-family:var(--mono);font-size:.6rem;letter-spacing:.10em;color:var(--dim);text-transform:uppercase}
-.ticker-item b{color:var(--text);font-weight:700}
-.ticker-item .k{color:var(--accent)}
-.ticker-item::before{content:'';width:4px;height:4px;border-radius:50%;background:var(--accent);opacity:.7;margin-right:4px}
-@keyframes tickerScroll{from{transform:translateX(0)}to{transform:translateX(-50%)}}
-.car-viewer{padding:0;display:flex;justify-content:center;border-bottom:1px solid var(--border);background:#000;cursor:pointer;position:relative}
-.car-viewer::before{content:'RB \\00B7 STUDIO RENDER';position:absolute;top:16px;left:24px;font-size:.56rem;font-weight:500;letter-spacing:.22em;color:var(--dim);text-transform:uppercase;font-family:var(--font);z-index:2}
+.kpi-val{font-family:var(--mono);font-size:1.25rem;font-weight:700;color:var(--text);letter-spacing:-.01em;line-height:1;font-variant-numeric:tabular-nums}
+.kpi-unit{font-size:.55rem;color:var(--dim);letter-spacing:.08em;text-transform:uppercase}
+.kpi-lbl{font-size:.7rem;color:var(--dim);font-weight:400;margin-top:8px}
+.car-viewer{padding:0;display:flex;justify-content:center;align-items:center;cursor:pointer;overflow:hidden}
+.car-viewer::before{content:'Studio render';position:absolute;top:22px;left:28px;font-size:.72rem;font-weight:500;color:var(--dim);font-family:var(--font);z-index:2}
 #f1car{display:block;width:100%;height:480px}
-.race-cta{position:absolute;bottom:28px;left:50%;transform:translateX(-50%);display:inline-flex;align-items:center;gap:11px;font-family:var(--font);font-size:.76rem;font-weight:700;letter-spacing:.20em;text-transform:uppercase;color:#FCEFF1;background:linear-gradient(180deg,#D6203F 0%,#9E1226 55%,#7A0C1C 100%);border:1px solid #E03A52;border-radius:7px;padding:15px 34px;cursor:pointer;z-index:3;transition:transform .16s ease,filter .16s ease,box-shadow .16s ease;box-shadow:0 8px 22px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.32),inset 0 -2px 4px rgba(0,0,0,.4),0 0 0 1px rgba(0,0,0,.25)}
-.race-cta::before{content:'';position:absolute;inset:-9px;border-radius:13px;background:radial-gradient(ellipse at 50% 50%,rgba(214,32,63,.55),rgba(179,18,43,.18) 60%,transparent 75%);box-shadow:0 0 30px 6px rgba(214,32,63,.45);z-index:-1;filter:blur(3px);pointer-events:none;animation:ctaGlow 2.4s ease-in-out infinite}
-.race-cta:hover{transform:translateX(-50%) translateY(-2px);filter:brightness(1.12);box-shadow:0 12px 28px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.4),inset 0 -2px 4px rgba(0,0,0,.4),0 0 0 1px rgba(0,0,0,.25)}
-.race-cta:active{transform:translateX(-50%) translateY(0);filter:brightness(.95);box-shadow:0 4px 12px rgba(0,0,0,.5),inset 0 2px 5px rgba(0,0,0,.45)}
-.race-cta .tri{width:0;height:0;border-style:solid;border-width:5px 0 5px 8px;border-color:transparent transparent transparent #FCEFF1;filter:drop-shadow(0 1px 0 rgba(0,0,0,.35))}
-@keyframes ctaGlow{0%,100%{opacity:.35;transform:scale(.96)}50%{opacity:.9;transform:scale(1.06)}}
-@media(prefers-reduced-motion:reduce){.race-cta::before{animation:none;opacity:.6;transform:scale(1)}}
-.charts{padding:48px 44px;display:grid;grid-template-columns:1fr;gap:44px}
-.chart-row{display:grid;grid-template-columns:1fr 1fr;gap:36px}
-.chart-section{background:linear-gradient(180deg,#100E0B 0%,var(--elev-1) 110px);border:1px solid var(--border);border-radius:6px;padding:28px 24px 18px;position:relative;transition:border-color .25s ease,box-shadow .25s ease}
-.chart-section:hover{border-color:#2A2620;box-shadow:0 0 0 1px rgba(179,18,43,.07),0 18px 50px -30px rgba(0,0,0,.9)}
-.scan{position:absolute;inset:0;border-radius:6px;pointer-events:none;overflow:hidden;z-index:1}
-.scan::before,.scan::after{content:'';position:absolute;inset:7px;background:linear-gradient(currentColor,currentColor) 0 0/14px 1px,linear-gradient(currentColor,currentColor) 0 0/1px 14px,linear-gradient(currentColor,currentColor) 100% 0/14px 1px,linear-gradient(currentColor,currentColor) 100% 0/1px 14px,linear-gradient(currentColor,currentColor) 0 100%/14px 1px,linear-gradient(currentColor,currentColor) 0 100%/1px 14px,linear-gradient(currentColor,currentColor) 100% 100%/14px 1px,linear-gradient(currentColor,currentColor) 100% 100%/1px 14px;background-repeat:no-repeat}
-.scan::before{color:#403A31}
-.scan::after{color:var(--accent);opacity:0;transition:opacity .35s ease}
-.chart-section:hover .scan::after{opacity:.9}
-.chart-section:hover .scan{animation:scanSweep 1.5s cubic-bezier(.4,0,.2,1) 1}
-@keyframes scanSweep{from{background:linear-gradient(180deg,transparent,rgba(236,229,213,.05) 50%,rgba(179,18,43,.04) 52%,transparent) no-repeat 0 -90px/100% 90px}to{background:linear-gradient(180deg,transparent,rgba(236,229,213,.05) 50%,rgba(179,18,43,.04) 52%,transparent) no-repeat 0 calc(100% + 90px)/100% 90px}}
-.chart-section[data-section]::before{content:attr(data-section);position:absolute;top:-7px;left:18px;font-size:.50rem;font-weight:500;letter-spacing:.20em;color:var(--dim);background:var(--elev-1);padding:0 8px;font-family:var(--mono);text-transform:uppercase;z-index:2}
-.chart-section[data-readout]::after{content:attr(data-readout);position:absolute;top:14px;right:18px;font-size:.48rem;font-weight:700;letter-spacing:.16em;color:var(--accent);font-family:var(--mono);text-transform:uppercase;z-index:2;opacity:.75}
-.chart-label{font-size:.70rem;font-weight:600;letter-spacing:.18em;color:var(--text);text-transform:uppercase;margin-bottom:14px;display:flex;align-items:center;gap:10px}
-.chart-label::before{content:'';width:6px;height:6px;background:var(--accent);border-radius:1px;flex-shrink:0}
-.telemetry-row{display:grid;grid-template-columns:1fr 1fr 1fr;gap:24px;padding-top:16px}
-.telem-panel{border:1px solid var(--border);border-radius:6px;padding:16px 18px;position:relative;background:var(--elev-2);transition:border-color .18s}
-.telem-panel:hover{border-color:#2A2E30}
-.telem-label{font-size:.56rem;font-weight:500;letter-spacing:.18em;color:var(--dim);text-transform:uppercase;margin-bottom:10px;font-family:var(--font)}
-footer{padding:28px 44px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}
-.ft-left{font-size:.58rem;color:var(--dim);letter-spacing:.14em;text-transform:uppercase}
-.ft-status{display:inline-flex;align-items:center;gap:8px;font-family:var(--mono);font-size:.56rem;letter-spacing:.18em;color:var(--accent);text-transform:uppercase}
-.ft-status b{width:5px;height:5px;border-radius:50%;background:var(--accent)}
-.ft-right{font-size:.58rem;color:var(--dim);letter-spacing:.08em;font-family:var(--mono)}
-.ft-right span{color:var(--accent)}
-@media(max-width:860px){.hero{grid-template-columns:1fr}.hero .cluster{border-right:none;border-bottom:1px solid var(--border)}.chart-row{grid-template-columns:1fr}.telemetry-row{grid-template-columns:1fr}.cluster-body{grid-template-columns:1fr;gap:28px}.gauges{justify-content:center;flex-wrap:wrap}.kpis{grid-template-columns:repeat(2,1fr)}}
-@media(max-width:480px){h1{font-size:1.6rem}.kpis{grid-template-columns:1fr}.charts{padding:24px}.cluster{padding:24px}}
-.logo-bar{display:flex;justify-content:center;padding:34px 0 18px}
-.logo-img{height:135px;display:block;filter:grayscale(1) invert(1) brightness(1.05);opacity:.92}
+.race-cta{position:absolute;bottom:28px;left:50%;transform:translateX(-50%);display:inline-flex;align-items:center;gap:11px;font-family:var(--font);font-size:.74rem;font-weight:700;letter-spacing:.18em;text-transform:uppercase;color:#FCEFF1;background:linear-gradient(180deg,#D6203F 0%,#9E1226 55%,#7A0C1C 100%);border:1px solid #E03A52;border-radius:999px;padding:14px 32px;cursor:pointer;z-index:3;transition:transform .16s ease,filter .16s ease,box-shadow .16s ease;box-shadow:0 10px 30px -6px rgba(214,32,63,.45),inset 0 1px 0 rgba(255,255,255,.32),inset 0 -2px 4px rgba(0,0,0,.4)}
+.race-cta:hover{transform:translateX(-50%) translateY(-2px);filter:brightness(1.1)}
+.race-cta:active{transform:translateX(-50%) translateY(0);filter:brightness(.95)}
+.race-cta .tri{width:0;height:0;border-style:solid;border-width:5px 0 5px 8px;border-color:transparent transparent transparent #FCEFF1}
+.charts{padding:28px 44px 48px;display:grid;grid-template-columns:1fr;gap:28px}
+.chart-row{display:grid;grid-template-columns:1fr 1fr;gap:28px}
+.chart-section{padding:26px 26px 16px;transition:border-color .25s ease,box-shadow .25s ease}
+.chart-section:hover{border-color:rgba(255,255,255,.14);box-shadow:inset 0 1px 0 rgba(255,255,255,.2),0 28px 70px -30px rgba(0,0,0,.9)}
+.chart-label{font-size:.95rem;font-weight:600;letter-spacing:-.01em;color:var(--text)}
+.chart-cap{font-size:.74rem;color:var(--dim);margin:4px 0 6px}
+.telemetry-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;padding-top:12px}
+.telem-panel{background:var(--glass-bg-2);border:1px solid rgba(255,255,255,.06);border-radius:14px;padding:16px 18px}
+.telem-label{font-size:.74rem;font-weight:500;color:var(--dim);margin-bottom:6px;font-family:var(--font)}
+footer{margin:0 44px 28px;padding:18px 26px;border-radius:18px;display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}
+.ft-left,.ft-right{font-size:.72rem;color:var(--dim)}
+.ft-right span{color:var(--text);font-family:var(--mono)}
+@media(max-width:860px){.hero{grid-template-columns:1fr;padding:0 20px}.charts{padding:24px 20px}.chart-row{grid-template-columns:1fr}.kpis{grid-template-columns:repeat(2,1fr)}.status-bar{margin:12px 16px 0}footer{margin:0 20px 20px}}
+@media(max-width:480px){h1{font-size:1.7rem}.gauges{gap:8px}.g-ring{width:92px;height:92px}.g-ring svg{width:92px;height:92px}.cluster,.chart-section{padding:20px 16px}.brand-viz{display:none}.sb-meta{display:none}.status-bar{grid-template-columns:1fr}.sb-mark{white-space:nowrap}}
+.logo-bar{display:flex;justify-content:center;padding:34px 0 14px}
+.logo-img{height:96px;display:block;filter:grayscale(1) invert(1) brightness(1.05);opacity:.9}
 #game-overlay{display:none;position:fixed;inset:0;z-index:9999;background:#000}
 #game-overlay.active{display:grid;grid-template-rows:1fr auto}
 #game-canvas{width:100%;height:100%;display:block;outline:none;min-height:0}
@@ -334,7 +286,7 @@ footer{padding:28px 44px;border-top:1px solid var(--border);display:flex;justify
 #go-flash{display:none;position:absolute;inset:0;background:rgba(255,255,255,.88);z-index:20002;pointer-events:none}
 #grid-msg{display:none;position:absolute;bottom:120px;left:50%;transform:translateX(-50%);z-index:20001;color:#ECE5D5;font-family:'Space Mono','Courier New',monospace;font-size:.72rem;letter-spacing:.28em;text-transform:uppercase;text-align:center;text-shadow:0 0 8px #D6203F;pointer-events:none}
 #grid-msg.active{display:block}
-body::after{content:'';position:fixed;inset:0;z-index:1;pointer-events:none;background:radial-gradient(ellipse at 50% 22%,transparent 62%,rgba(0,0,0,.45) 100%)}
+body::after{content:'';position:fixed;inset:0;z-index:-1;pointer-events:none;background:radial-gradient(ellipse at 50% 22%,transparent 62%,rgba(0,0,0,.45) 100%)}
 @keyframes fadeUp{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
 header{animation:fadeUp .55s ease both}
 .reveal{opacity:0;transform:translateY(18px);transition:opacity .7s ease,transform .8s cubic-bezier(.16,1,.3,1)}
@@ -345,13 +297,16 @@ header{animation:fadeUp .55s ease both}
 </style>
 </head>
 <body>
-<div class="status-bar">
-  <span class="sb-mark">Vedra Research</span>
+<div class="status-bar glass">
+  <span class="sb-left">
+    <span class="sb-mark">Vedra Research</span>
+    <label class="season-pick"><span class="sr-only">Season</span>
+      <select id="season" aria-label="Filter by season">PLACEHOLDER_SEASON_OPTIONS</select>
+    </label>
+  </span>
   <canvas class="brand-viz" data-scene="racing" width="112" height="60" aria-hidden="true"></canvas>
   <span class="sb-meta">
     <span><span class="sb-label">BUILD</span>&nbsp;<span class="sb-val">PLACEHOLDER_BUILD</span></span>
-    <span class="sb-sep">&middot;</span>
-    <span class="sb-rec"><b></b>&nbsp;LIVE</span>
   </span>
 </div>
 <script>
@@ -419,32 +374,20 @@ header{animation:fadeUp .55s ease both}
 </script>
 <div class="logo-bar">PLACEHOLDER_LOGO</div>
 <header>
-  <span class="hd-ghost" aria-hidden="true">PLACEHOLDER_YEAR_RANGE</span>
   <div class="hd-team">Oracle Red Bull Racing</div>
   <h1>Red Bull <span class="accent">F1</span> Analytics</h1>
+  <p class="scope" id="scope">PLACEHOLDER_SCOPE</p>
   <p class="sub">PLACEHOLDER_SUBTITLE</p>
 </header>
-<div class="sysbar">
-  <div class="sb-dot"></div>
-  <span><span class="sb-label">SYSTEM</span>&nbsp;<span class="sb-val">NOMINAL</span></span>
-  <span class="sb-sep">&middot;</span>
-  <span><span class="sb-label">MET</span>&nbsp;<span class="sb-val" id="met-clock">T+00:00:00</span></span>
-  <span class="sb-sep">&middot;</span>
-  <span><span class="sb-label">SEASONS</span>&nbsp;<span class="sb-val">PLACEHOLDER_SEASONS</span></span>
-  <span class="sb-sep">&middot;</span>
-  <span><span class="sb-label">ROUNDS</span>&nbsp;<span class="sb-val">PLACEHOLDER_ROUNDS</span></span>
-  <span class="sb-sep">&middot;</span>
-  <span><span class="sb-label">DRIVERS</span>&nbsp;<span class="sb-val">PLACEHOLDER_DRIVER_COUNT</span></span>
-</div>
 <div class="hero">
-<section class="cluster">
-  <div class="cluster-hd"><span class="dot"></span>Vehicle Telemetry &middot; Performance Cluster<span class="ln"></span><span class="tag">PLACEHOLDER_CLUSTER_TAG</span></div>
+<section class="cluster glass">
+  <div class="cluster-hd"><h2 id="perf-title">PLACEHOLDER_PERF_TITLE</h2><span>PLACEHOLDER_CLUSTER_NOTE</span></div>
   <div class="cluster-body">
     <div class="gauges">PLACEHOLDER_GAUGES</div>
     <div class="kpis">PLACEHOLDER_KPIS</div>
   </div>
 </section>
-<div class="car-viewer">
+<div class="car-viewer glass">
   <canvas id="f1car"></canvas>
 </div>
 </div>
@@ -535,66 +478,41 @@ header{animation:fadeUp .55s ease both}
     <p id="ms-hint">CLICK TOKYO &nbsp;&#xB7;&nbsp; OR PRESS 1 / ENTER</p>
   </div>
 </div>
-<div class="ticker"><div class="ticker-track">PLACEHOLDER_TICKER</div></div>
 <div class="charts">
-  <div class="chart-section" data-section="SYS&middot;01" data-readout="&#9679; LIVE"><div class="scan"></div>
-    <div class="chart-label">Championship &middot; Points Trajectory</div>
-    PLACEHOLDER_C1
+  <div class="chart-section glass">
+    <div class="chart-label">PLACEHOLDER_L1A</div>
+    <div class="chart-cap">PLACEHOLDER_L1B</div>
+    <div class="plot" id="c1"></div>
   </div>
   <div class="chart-row">
-    <div class="chart-section" data-section="SYS&middot;02" data-readout="&#9679; LIVE"><div class="scan"></div>
-      <div class="chart-label">Finish Positions &middot; Season</div>
-      PLACEHOLDER_C2
+    <div class="chart-section glass">
+      <div class="chart-label">PLACEHOLDER_L2A</div>
+      <div class="chart-cap">PLACEHOLDER_L2B</div>
+      <div class="plot" id="c2"></div>
     </div>
-    <div class="chart-section" data-section="SYS&middot;03" data-readout="&#9679; &#916;"><div class="scan"></div>
-      <div class="chart-label">Driver Delta &middot; Points Gap</div>
-      PLACEHOLDER_C3
-    </div>
-  </div>
-  <div class="chart-section" data-section="SYS&middot;04" data-readout="&#9679; MATRIX"><div class="scan"></div>
-    <div class="chart-label">Performance Matrix &middot; All Seasons</div>
-    PLACEHOLDER_C4
-  </div>
-  <div class="chart-section" data-section="SYS&middot;05" data-readout="&#9679; PACE"><div class="scan"></div>
-    <div class="chart-label">Pace &middot; Grid vs Finish</div>
-    PLACEHOLDER_C5
-  </div>
-  <div class="chart-section" data-section="SYS&middot;06" data-readout="&#9679; TELEMETRY"><div class="scan"></div>
-    <div class="chart-label">Telemetry &middot; Advanced Analytics</div>
-    <div class="telemetry-row">
-      <div class="telem-panel">
-        <div class="telem-label">Pit Stop Efficiency &middot; Z-Score</div>
-        PLACEHOLDER_C6
-      </div>
-      <div class="telem-panel">
-        <div class="telem-label">Reliability Model &middot; DNF Rate</div>
-        PLACEHOLDER_C7
-      </div>
-      <div class="telem-panel">
-        <div class="telem-label">Sector Delta &middot; Green-Flag Laps</div>
-        PLACEHOLDER_C8
-      </div>
+    <div class="chart-section glass">
+      <div class="chart-label">PLACEHOLDER_L3A</div>
+      <div class="chart-cap">PLACEHOLDER_L3B</div>
+      <div class="plot" id="c3"></div>
     </div>
   </div>
-  <div class="chart-section" data-section="SYS&middot;07" data-readout="&#9679; FASTF1"><div class="scan"></div>
-    <div class="chart-label">Lap Analysis &middot; FastF1</div>
-    <div class="chart-row">
-      <div>
-        <div class="telem-label">Tyre Degradation &middot; Rate by Compound</div>
-        PLACEHOLDER_C9
-      </div>
-      <div>
-        <div class="telem-label">Race Strategy &middot; Stint Structure</div>
-        PLACEHOLDER_C10
-      </div>
-    </div>
+  <div class="chart-section glass">
+    <div class="chart-label">PLACEHOLDER_L4A</div>
+    <div class="chart-cap">PLACEHOLDER_L4B</div>
+    <div class="plot" id="c4"></div>
   </div>
+  <div class="chart-section glass">
+    <div class="chart-label">PLACEHOLDER_L5A</div>
+    <div class="chart-cap">PLACEHOLDER_L5B</div>
+    <div class="plot" id="c5"></div>
+  </div>
+  <div id="extra"></div>
 </div>
-<footer>
+<footer class="glass">
   <div class="ft-left">Oracle Red Bull Racing &middot; Performance Analytics</div>
-  <div class="ft-status"><b></b>All Systems Nominal &middot; Data Integrity Verified</div>
-  <div class="ft-right">Generated <span>PLACEHOLDER_TS</span> &nbsp;&middot;&nbsp; Oracle Red Bull Racing</div>
+  <div class="ft-right">PLACEHOLDER_SOURCE &middot; Generated <span>PLACEHOLDER_TS</span></div>
 </footer>
+<script type="application/json" id="views">PLACEHOLDER_VIEWS</script>
 <script>
 window.F1FX=(function(){
   if(typeof THREE==='undefined') return null;
@@ -617,7 +535,7 @@ window.F1FX=(function(){
       x.fillStyle=g;x.fillRect(xx,yy,cell,cell);
     }
     x.globalAlpha=0.05;for(var i=0;i<1600;i++){x.fillStyle=(i&1)?'#ffffff':'#000000';x.fillRect(Math.random()*s,Math.random()*s,1,1);}x.globalAlpha=1;
-    var t=new THREE.CanvasTexture(c);t.wrapS=t.wrapT=THREE.RepeatWrapping;t.repeat.set(4,4);if('anisotropy' in t)t.anisotropy=4;
+    var t=new THREE.CanvasTexture(c);t.encoding=THREE.sRGBEncoding;t.wrapS=t.wrapT=THREE.RepeatWrapping;t.repeat.set(4,4);if('anisotropy' in t)t.anisotropy=4;
     _carbon=t;return t;
   }
   function carbonNormal(){
@@ -719,21 +637,21 @@ window.F1FX=(function(){
     rg.addColorStop(0,'rgba(56,56,62,0.32)');rg.addColorStop(0.7,'rgba(22,22,26,0.3)');rg.addColorStop(1,'rgba(4,4,7,0.78)');
     x.fillStyle=rg;x.beginPath();x.arc(cx,cx,s*0.5,0,6.283);x.fill();
     x.strokeStyle='rgba(255,255,255,0.025)';x.lineWidth=1.5;
-    for(var st=0;st<150;st++){var a0=(st+0.13)/150*6.283;x.beginPath();x.moveTo(cx+Math.cos(a0)*s*0.385,cx+Math.sin(a0)*s*0.385);x.lineTo(cx+Math.cos(a0)*s*0.495,cx+Math.sin(a0)*s*0.495);x.stroke();}
+    for(var st=0;st<150;st++){var a0=(st+0.13)/150*6.283;x.beginPath();x.moveTo(cx+Math.cos(a0)*s*0.352,cx+Math.sin(a0)*s*0.352);x.lineTo(cx+Math.cos(a0)*s*0.495,cx+Math.sin(a0)*s*0.495);x.stroke();}
     x.strokeStyle='rgba(0,0,0,0.55)';x.lineWidth=3;
-    [0.388,0.452,0.490].forEach(function(rr2){x.beginPath();x.arc(cx,cx,s*rr2,0,6.283);x.stroke();});
+    [0.350,0.458,0.490].forEach(function(rr2){x.beginPath();x.arc(cx,cx,s*rr2,0,6.283);x.stroke();});
     x.strokeStyle='rgba(150,150,158,0.10)';x.lineWidth=4;x.beginPath();x.arc(cx,cx,s*0.468,0,6.283);x.stroke();
-    var R=s*0.434;
+    var R=s*0.424;
     function side(txt,a,font,fill){x.save();x.translate(cx+Math.cos(a)*R,cx+Math.sin(a)*R);x.rotate(a+1.5708);x.font=font;x.fillStyle=fill;x.textAlign='center';x.textBaseline='middle';x.fillText(txt,0,0);x.restore();}
     for(var i=0;i<4;i++){
-      side('PIRELLI',(i/4)*6.283,'italic 900 '+(s*0.072|0)+'px Arial,Helvetica,sans-serif',col);
+      side('PIRELLI',(i/4)*6.283,'italic 900 '+(s*0.066|0)+'px Arial,Helvetica,sans-serif',col);
       side('P ZERO',(i/4+0.125)*6.283,'700 '+(s*0.038|0)+'px Arial,Helvetica,sans-serif','#d8d8de');
     }
     x.save();x.translate(cx,cx);x.rotate(0.32);x.fillStyle='rgba(235,235,240,0.85)';
-    for(var bc=0;bc<14;bc++){x.fillRect(R-14,-58+bc*3.4,((bc*7)%3)?2:5,2.2);}
+    for(var bc=0;bc<14;bc++){x.fillRect(R-10,-58+bc*3.4,((bc*7)%3)?2:5,2.2);}
     x.restore();
-    x.globalCompositeOperation='destination-out';x.beginPath();x.arc(cx,cx,s*0.375,0,6.283);x.fill();x.globalCompositeOperation='source-over';
-    var t=new THREE.CanvasTexture(c);if('anisotropy' in t)t.anisotropy=8;CACHE[k]=t;return t;
+    x.globalCompositeOperation='destination-out';x.beginPath();x.arc(cx,cx,s*0.338,0,6.283);x.fill();x.globalCompositeOperation='source-over';
+    var t=new THREE.CanvasTexture(c);t.encoding=THREE.sRGBEncoding;t.anisotropy=8;CACHE[k]=t;return t;
   }
   function rubber(){
     if(_rubber) return _rubber;
@@ -749,37 +667,22 @@ window.F1FX=(function(){
   }
   function rimFace(accentHex){
     var k='W'+accentHex;if(CACHE[k]) return CACHE[k];
-    // Baked dished 10-twin-spoke wheel face: deep AO between blades, top-lit machined lip,
-    // team-accent pinstripe, centre hub with drive pegs.
+    // 2022+ flush aero wheel cover: satin carbon disc, faint dish shading, team-accent ring,
+    // a few vent slots round the centre-lock nut, machined rim lip.
     var s=512,c=cvs(s),x=c.getContext('2d'),cx=s/2,acc=hex(accentHex);
-    var dish=x.createRadialGradient(cx,cx,s*0.05,cx,cx,s*0.5);
-    dish.addColorStop(0,'#22242a');dish.addColorStop(0.5,'#0c0d10');dish.addColorStop(0.88,'#121318');dish.addColorStop(1,'#34373f');
-    x.fillStyle=dish;x.fillRect(0,0,s,s);
-    for(var i=0;i<10;i++){
-      x.save();x.translate(cx,cx);x.rotate(i/10*6.283);
-      [-1,1].forEach(function(sg){
-        var g2=x.createLinearGradient(0,0,0,sg*26);
-        g2.addColorStop(0,'#41454f');g2.addColorStop(0.55,'#23252c');g2.addColorStop(1,'#0d0e12');
-        x.fillStyle=g2;x.beginPath();
-        x.moveTo(s*0.115,sg*4);x.lineTo(s*0.435,sg*15);x.lineTo(s*0.435,sg*4.5);x.lineTo(s*0.115,sg*1.5);x.closePath();x.fill();
-        x.strokeStyle='rgba(205,215,232,0.30)';x.lineWidth=1.6;
-        x.beginPath();x.moveTo(s*0.118,sg*4);x.lineTo(s*0.432,sg*15);x.stroke();
-      });
-      x.restore();
-    }
-    var lip=x.createLinearGradient(0,0,0,s);lip.addColorStop(0,'#4a4e58');lip.addColorStop(0.5,'#23252b');lip.addColorStop(1,'#15161a');
-    x.strokeStyle=lip;x.lineWidth=s*0.052;x.beginPath();x.arc(cx,cx,s*0.468,0,6.283);x.stroke();
-    x.globalAlpha=0.95;x.strokeStyle=acc;x.lineWidth=s*0.016;x.beginPath();x.arc(cx,cx,s*0.428,0,6.283);x.stroke();x.globalAlpha=1;
-    var hub=x.createRadialGradient(cx,cx,2,cx,cx,s*0.13);hub.addColorStop(0,'#3a3d45');hub.addColorStop(0.7,'#1c1e23');hub.addColorStop(1,'#101115');
-    x.fillStyle=hub;x.beginPath();x.arc(cx,cx,s*0.125,0,6.283);x.fill();
-    x.strokeStyle='rgba(180,190,205,0.25)';x.lineWidth=2;x.beginPath();x.arc(cx,cx,s*0.122,0,6.283);x.stroke();
-    for(var p=0;p<6;p++){var pa=p/6*6.283+0.5;x.fillStyle='#0a0a0d';x.beginPath();x.arc(cx+Math.cos(pa)*s*0.085,cx+Math.sin(pa)*s*0.085,s*0.016,0,6.283);x.fill();}
-    x.strokeStyle='rgba(255,255,255,0.05)';x.lineWidth=s*0.07;
-    x.beginPath();x.arc(cx,cx,s*0.30,5.6,0.6);x.stroke();
-    x.beginPath();x.arc(cx,cx,s*0.30,2.5,3.6);x.stroke();
-    var t=new THREE.CanvasTexture(c);if('anisotropy' in t)t.anisotropy=8;
-    CACHE[k]=t;return t;
+    var d=x.createRadialGradient(cx*0.8,cx*0.75,s*0.05,cx,cx,s*0.5);
+    d.addColorStop(0,'#2a2c32');d.addColorStop(0.7,'#16171b');d.addColorStop(1,'#0c0d10');
+    x.fillStyle=d;x.beginPath();x.arc(cx,cx,s*0.5,0,6.283);x.fill();
+    x.globalAlpha=0.07;for(var yy=0;yy<s;yy+=6)for(var xx=0;xx<s;xx+=6){if(((xx+yy)/6)&1){x.fillStyle='#ffffff';x.fillRect(xx,yy,6,3);}}x.globalAlpha=1;
+    x.strokeStyle='#9097a2';x.lineWidth=s*0.03;x.beginPath();x.arc(cx,cx,s*0.485,0,6.283);x.stroke();
+    x.strokeStyle=acc;x.lineWidth=s*0.022;x.beginPath();x.arc(cx,cx,s*0.40,0,6.283);x.stroke();
+    for(var i=0;i<6;i++){x.save();x.translate(cx,cx);x.rotate(i/6*6.283);x.fillStyle='#030304';
+      x.beginPath();x.ellipse(0,-s*0.22,s*0.022,s*0.06,0,0,6.283);x.fill();x.restore();}
+    var hub=x.createRadialGradient(cx,cx,2,cx,cx,s*0.12);hub.addColorStop(0,'#5a5f69');hub.addColorStop(1,'#202227');
+    x.fillStyle=hub;x.beginPath();x.arc(cx,cx,s*0.12,0,6.283);x.fill();
+    var t=new THREE.CanvasTexture(c);t.encoding=THREE.sRGBEncoding;t.anisotropy=8;CACHE[k]=t;return t;
   }
+
 
   function roundedBox(w,h,d,r,seg){
     r=Math.min(r,w/2-0.001,h/2-0.001);seg=seg||1;
@@ -794,235 +697,383 @@ window.F1FX=(function(){
     return geo;
   }
 
-  // Single shared F1 chassis builder used by BOTH the studio hero render and the in-game
-  // cars (player/AI/safety). All the realistic bodywork lives here once; game-only FX
-  // (brake-glow sprites, contact shadow) are layered on top by the game's buildCar wrapper.
-  // Realism extras (sidepod intakes, beam wing, diffuser fins, brake discs, deeper paint)
-  // are gated behind opts.detailed so the player+studio get the full treatment while AI
-  // cars keep the lighter build until that flag is flipped.
+  // Canvas colour maps are authored in sRGB; tag them so the sRGB output pass doesn't wash
+  // them out (that was the pink-red / pale-navy look). Material hex colours go through lin().
+  function srgb(t){t.encoding=THREE.sRGBEncoding;return t;}
+  function lin(h){return new THREE.Color(h).convertSRGBToLinear();}
+
+  // Simplified charging bull (faces +x, ~100x56 box, y down) for the Red Bull marks.
+  function bull(x){
+    x.beginPath();x.moveTo(10,16);x.bezierCurveTo(25,6,45,4,58,6);x.bezierCurveTo(66,8,72,12,78,18);
+    x.lineTo(92,30);x.lineTo(97,40);x.lineTo(88,43);x.lineTo(80,38);x.lineTo(74,44);x.lineTo(80,54);x.lineTo(74,55);
+    x.lineTo(66,42);x.lineTo(50,40);x.lineTo(38,40);x.lineTo(26,46);x.lineTo(12,54);x.lineTo(7,51);x.lineTo(18,40);
+    x.lineTo(8,30);x.bezierCurveTo(4,26,4,20,10,16);x.closePath();x.fill();
+    x.beginPath();x.moveTo(80,17);x.bezierCurveTo(86,8,94,6,100,8);x.bezierCurveTo(94,10,88,14,84,21);x.closePath();x.fill();
+    x.lineWidth=2.6;x.beginPath();x.moveTo(9,17);x.quadraticCurveTo(0,12,3,1);x.stroke();
+  }
+  // Red Bull mark: yellow sun between two charging bulls, optional wordmark underneath.
+  function rbLogo(x,w,word){
+    var s=w/230;x.save();x.scale(s,s);
+    x.fillStyle='#FFC906';x.beginPath();x.arc(0,-4,34,0,6.283);x.fill();
+    x.fillStyle='#D40F2B';x.strokeStyle='#D40F2B';
+    x.save();x.translate(-112,-36);bull(x);x.restore();
+    x.save();x.translate(112,-36);x.scale(-1,1);bull(x);x.restore();
+    if(word){x.font='italic 900 50px Arial,Helvetica,sans-serif';x.textAlign='center';x.textBaseline='middle';x.fillText('Red Bull',0,52);}
+    x.restore();
+  }
+
+  // Liveries are painted straight onto the body lofts. Each sheet maps its own x-range to the
+  // canvas width (front of the part at the left, flipY off) and the loft circumference to the
+  // height: row 0 = top centreline, H/4 = +z flank, H/2 = keel, 3H/4 = -z flank.
+  // flanks() hands the painter a readable frame on each side (text upright, never mirrored);
+  // k compensates the different px-per-unit along vs around the part.
+  function livery(bodyHex,accHex,acc2Hex,num,rb){
+    var key='L'+bodyHex+'_'+accHex+'_'+acc2Hex+'_'+num+'_'+rb;if(CACHE[key]) return CACHE[key];
+    var body=hex(bodyHex),acc=hex(accHex),acc2=hex(acc2Hex),ink=inkOn(bodyHex),sc=rb?2:0.75;
+    function sheet(W,H,x0,len){var c=cvs(W*sc,H*sc),x=c.getContext('2d');x.fillStyle=body;x.fillRect(0,0,W*sc,H*sc);x.scale(sc,sc);
+      return {c:c,x:x,W:W,H:H,X:function(xc){return (x0-xc)/len*W;}};}
+    function flanks(s,fn){
+      [1,-1].forEach(function(f){var x=s.x;x.save();
+        if(f>0) x.transform(-1,0,0,1,s.W,0); else x.transform(1,0,0,-1,0,s.H);
+        fn(x,function(xc){var X=s.X(xc);return f>0?s.W-X:X;},f);x.restore();});
+    }
+    function tex(s){var t=srgb(new THREE.CanvasTexture(s.c));t.flipY=false;t.anisotropy=8;return t;}
+    function word(x,str,cx,cy,size,col,k,ls){x.save();x.translate(cx,cy);x.scale(1,k);x.fillStyle=col;
+      x.font='900 '+size+'px Arial,Helvetica,sans-serif';x.textAlign='center';x.textBaseline='middle';
+      if(ls){var w=0,i;for(i=0;i<str.length;i++)w+=x.measureText(str[i]).width+ls;w-=ls;var sx=-w/2;x.textAlign='left';
+        for(i=0;i<str.length;i++){x.fillText(str[i],sx,0);sx+=x.measureText(str[i]).width+ls;}}
+      else x.fillText(str,0,0);x.restore();}
+
+    // Monocoque + nose (x 3.02 .. -2.05)
+    var B=sheet(2048,512,3.02,5.07);
+    B.x.fillStyle=rb?'#D40F2B':acc;B.x.fillRect(0,0,B.X(2.87),B.H);
+    B.x.fillStyle=rb?'#FFC906':acc2;B.x.fillRect(B.X(2.87),0,6,B.H);
+    flanks(B,function(x,px,f){
+      x.fillStyle=rb?'#D40F2B':acc;x.fillRect(Math.min(px(2.6),px(-0.4)),206,Math.abs(px(2.6)-px(-0.4)),5);
+      word(x,''+(num==null?'':num),px(2.42),118,58,'#ffffff',0.62);
+      if(rb) word(x,'BYBIT',px(1.22),112,30,'#ffffff',0.7,3);
+    });
+    if(rb){B.x.save();B.x.translate(B.X(2.28),0);B.x.rotate(-Math.PI/2);rbLogo(B.x,150,false);B.x.restore();
+      B.x.save();B.x.translate(B.X(2.28),B.H);B.x.rotate(-Math.PI/2);rbLogo(B.x,150,false);B.x.restore();}
+
+    // Sidepods (x 0.66 .. -1.18)
+    var S=sheet(1024,512,0.66,1.84);
+    S.x.fillStyle='#08080a';S.x.fillRect(0,0,S.X(0.63),S.H);
+    S.x.fillStyle=rb?'#D40F2B':acc;S.x.fillRect(S.X(0.63),0,5,S.H);
+    flanks(S,function(x,px,f){
+      x.fillStyle=rb?'#D40F2B':acc;x.beginPath();
+      x.moveTo(px(0.62),178);x.lineTo(px(-1.18),150);x.lineTo(px(-1.18),196);x.lineTo(px(0.62),214);x.closePath();x.fill();
+      x.fillStyle=rb?'#FFC906':acc2;x.fillRect(Math.min(px(0.62),px(-1.0)),172,Math.abs(px(0.62)-px(-1.0)),4);
+      word(x,rb?'ORACLE':'',px(-0.12),118,62,'#ffffff',0.58,10);
+      if(rb) word(x,'Mobil 1',px(0.38),150,22,'#ffffff',0.6);
+    });
+
+    // Engine cover (x 0.22 .. -1.63)
+    var C=sheet(1024,256,0.22,1.85);
+    C.x.fillStyle='#050507';C.x.fillRect(0,0,C.X(0.17),C.H);
+    flanks(C,function(x,px,f){
+      if(rb){x.save();x.translate(px(-0.42),56);x.scale(1,0.40);rbLogo(x,190,true);x.restore();
+        word(x,'HONDA',px(-1.18),70,20,'#ffffff',0.4,2);}
+      else{word(x,''+(num==null?'':num),px(-0.45),58,70,ink,0.42);
+        x.fillStyle=acc;x.fillRect(Math.min(px(0.1),px(-1.5)),98,Math.abs(px(0.1)-px(-1.5)),6);}
+    });
+    var out={body:tex(B),pod:tex(S),cover:tex(C)};CACHE[key]=out;return out;
+  }
+
+  function helmetTex(bodyHex,accHex,acc2Hex){
+    var k='H'+bodyHex+'_'+accHex+'_'+acc2Hex;if(CACHE[k]) return CACHE[k];
+    var W=512,H=256,c=cvs(W,H),x=c.getContext('2d');
+    x.fillStyle=hex(bodyHex);x.fillRect(0,0,W,H);
+    x.fillStyle=hex(acc2Hex);x.fillRect(0,0,W,H*0.16);
+    x.fillStyle=hex(accHex);x.fillRect(0,H*0.30,W,H*0.07);x.fillRect(0,H*0.60,W,H*0.05);
+    x.fillStyle='#050608';x.fillRect(W*0.33,H*0.40,W*0.34,H*0.17);
+    var gl=x.createLinearGradient(0,H*0.40,0,H*0.57);gl.addColorStop(0,'rgba(120,150,210,0.45)');gl.addColorStop(0.5,'rgba(0,0,0,0)');
+    x.fillStyle=gl;x.fillRect(W*0.33,H*0.40,W*0.34,H*0.17);
+    var t=srgb(new THREE.CanvasTexture(c));CACHE[k]=t;return t;
+  }
+
+  // Merge every plain mesh directly under grp into one mesh per material — a car is ~100 parts
+  // but only ~12 materials, so this cuts draw calls ~8x for a 21-car grid.
+  function mergeByMaterial(grp){
+    var buckets={},order=[];
+    grp.children.slice().forEach(function(o){
+      if(!o.isMesh||o.userData.keep||o.userData.isDecal) return;
+      o.updateMatrix();var geo=o.geometry.index?o.geometry.toNonIndexed():o.geometry.clone();
+      geo.applyMatrix4(o.matrix);var k=o.material.uuid;
+      if(!buckets[k]){buckets[k]={mat:o.material,geos:[]};order.push(k);}
+      buckets[k].geos.push(geo);grp.remove(o);
+    });
+    order.forEach(function(k){
+      var bk=buckets[k],n=0;bk.geos.forEach(function(gg){n+=gg.attributes.position.count;});
+      var P=new Float32Array(n*3),N=new Float32Array(n*3),U=new Float32Array(n*2),o3=0,o2=0;
+      bk.geos.forEach(function(gg){var a=gg.attributes;P.set(a.position.array,o3);N.set(a.normal.array,o3);
+        if(a.uv) U.set(a.uv.array,o2);o3+=a.position.count*3;o2+=a.position.count*2;});
+      var mg=new THREE.BufferGeometry();mg.setAttribute('position',new THREE.BufferAttribute(P,3));
+      mg.setAttribute('normal',new THREE.BufferAttribute(N,3));mg.setAttribute('uv',new THREE.BufferAttribute(U,2));
+      grp.add(new THREE.Mesh(mg,bk.mat));
+    });
+  }
+
+  // Single shared F1 chassis builder used by BOTH the studio hero render and the in-game cars.
+  // Built to 2022+ ground-effect proportions in car-local units (1u ~ 1.06 m; x forward, y up,
+  // ground at y=-0.56, axles at x=1.72/-1.52): ~0.95 m tall, raised blade nose, undercut
+  // downwash sidepods, 4-element front wing that sweeps into the endplates, spoon rear wing
+  // with DRS flap + beam wing, 18in covered wheels, open cockpit (the cockpit cam looks into it).
+  // Game-only FX are layered on top by the game's buildCar wrapper.
   function buildChassis(opts){
     opts=opts||{};
-    var bodyColor=(opts.bodyColor==null)?0x1A3E82:opts.bodyColor;
-    var accentColor=(opts.accentColor==null)?0xCC1E1E:opts.accentColor;
-    // Optional second livery accent (Red Bull yellow). Defaults to the primary accent so
-    // non-RB cars just get accent-coloured trim rather than a stray yellow pinstripe.
+    var bodyColor=(opts.bodyColor==null)?0x1C2649:opts.bodyColor;
+    var accentColor=(opts.accentColor==null)?0xD40F2B:opts.accentColor;
+    var rb=(opts.rb!=null)?!!opts.rb:(opts.accent2!=null);
     var accent2=(opts.accent2==null)?accentColor:opts.accent2;
-    var carNum=opts.carNum;
-    var envMap=opts.envMap||null;
-    var detailed=!!opts.detailed;
+    var carNum=opts.carNum,envMap=opts.envMap||null,detailed=!!opts.detailed;
     var tyreCol=(opts.tyreCol==null)?0xE10600:opts.tyreCol;
-    var g=new THREE.Group();
-    var PI=Math.PI,pN=paintNormal();
-    // Satin painted-carbon body: rough-ish pigment base under a glossy clearcoat,
-    // matching how real car paint reads.
-    var mNav=new THREE.MeshPhysicalMaterial({color:bodyColor,metalness:0.0,roughness:0.50,clearcoat:1.0,clearcoatRoughness:detailed?0.04:0.06,normalMap:pN,normalScale:new THREE.Vector2(0.12,0.12)});
-    var mRed=new THREE.MeshPhysicalMaterial({color:accentColor,metalness:0.0,roughness:0.40,clearcoat:1.0,clearcoatRoughness:detailed?0.04:0.05,normalMap:pN,normalScale:new THREE.Vector2(0.10,0.10)});
-    var mYel=new THREE.MeshPhysicalMaterial({color:accent2,metalness:0.0,roughness:0.42,clearcoat:1.0,clearcoatRoughness:0.06,normalMap:pN,normalScale:new THREE.Vector2(0.10,0.10)});
-    var mGold=new THREE.MeshPhysicalMaterial({color:0xC9A85C,metalness:0.84,roughness:0.12,clearcoat:0.55,clearcoatRoughness:0.14});
-    // Dark exposed carbon for wings/floor/halo — base darkened so reflections sit over carbon,
-    // not white plastic; stronger weave normal so the fibre reads up close.
-    var mC=new THREE.MeshPhysicalMaterial({color:0x17181b,map:carbon(),normalMap:carbonNormal(),normalScale:new THREE.Vector2(0.7,0.7),metalness:0.30,roughness:0.50,clearcoat:0.6,clearcoatRoughness:0.22});
-    var mFloor=new THREE.MeshPhysicalMaterial({color:0x111113,map:carbon(),normalMap:carbonNormal(),normalScale:new THREE.Vector2(0.65,0.65),metalness:0.28,roughness:0.56,clearcoat:0.22,clearcoatRoughness:0.32});
-    var mFl=detailed?mFloor:mC;
+    var g=new THREE.Group(),PI=Math.PI,pN=paintNormal();
+    var LV=livery(bodyColor,accentColor,accent2,carNum,rb);
+    // Red Bull runs a matte livery; everyone else gets a satin clearcoat.
+    function paint(map){return new THREE.MeshPhysicalMaterial({color:0xffffff,map:map,metalness:0.0,roughness:rb?0.58:0.36,
+      clearcoat:rb?0.18:0.85,clearcoatRoughness:rb?0.45:0.10,normalMap:pN,normalScale:new THREE.Vector2(0.05,0.05)});}
+    var mBody=paint(LV.body),mPod=paint(LV.pod),mCover=paint(LV.cover);
+    var mNav=new THREE.MeshPhysicalMaterial({color:lin(bodyColor),metalness:0.0,roughness:rb?0.58:0.36,clearcoat:rb?0.18:0.85,clearcoatRoughness:rb?0.45:0.10,side:THREE.DoubleSide});
+    var mRed=new THREE.MeshPhysicalMaterial({color:lin(rb?0xD40F2B:accentColor),metalness:0.0,roughness:0.42,clearcoat:0.6,clearcoatRoughness:0.2});
+    var mYel=new THREE.MeshPhysicalMaterial({color:lin(rb?0xFFC906:accent2),metalness:0.0,roughness:0.42,clearcoat:0.6,clearcoatRoughness:0.2});
+    var mC=new THREE.MeshPhysicalMaterial({color:lin(0x3c3e45),map:carbon(),normalMap:carbonNormal(),normalScale:new THREE.Vector2(0.45,0.45),
+      metalness:0.15,roughness:0.48,clearcoat:0.3,clearcoatRoughness:0.25,side:THREE.DoubleSide});
+    var mFl=new THREE.MeshStandardMaterial({color:lin(0x141518),map:carbon(),metalness:0.05,roughness:0.88,side:THREE.DoubleSide});
+    var mBlack=new THREE.MeshStandardMaterial({color:lin(0x060607),roughness:0.85,metalness:0.0,side:THREE.DoubleSide});
+    var mHide=new THREE.MeshBasicMaterial({visible:false});
     var rubT=rubber();
-    var mT=new THREE.MeshStandardMaterial({color:0xCFCFD4,map:rubT,bumpMap:rubT,bumpScale:0.0035,metalness:0.0,roughness:0.90});
-    var mR=new THREE.MeshPhysicalMaterial({color:0xBBBBBB,metalness:0.96,roughness:0.03,clearcoat:0.3});
-    var mG=new THREE.MeshStandardMaterial({color:0x888888,metalness:0.74,roughness:0.28});
-    var mRim=new THREE.MeshPhysicalMaterial({color:0x202024,metalness:0.92,roughness:0.34,clearcoat:0.4});
-    var mRimAcc=new THREE.MeshStandardMaterial({color:accentColor,metalness:0.55,roughness:0.40});
-    var faceT=rimFace(accentColor);
-    var mFace=new THREE.MeshStandardMaterial({map:faceT,bumpMap:faceT,bumpScale:0.0045,metalness:0.72,roughness:0.36});
-    var mDisc=new THREE.MeshStandardMaterial({color:0x2c2e33,metalness:0.55,roughness:0.55});
-    var mCal=new THREE.MeshStandardMaterial({color:accentColor,metalness:0.35,roughness:0.5});
-    var mIntake=new THREE.MeshStandardMaterial({color:0x050507,metalness:0.2,roughness:0.88});
-    if(envMap){[mNav,mRed,mYel,mGold,mC,mFloor,mR,mG,mRim,mRimAcc,mFace].forEach(function(m){m.envMap=envMap;m.envMapIntensity=(m===mRed?(detailed?1.55:1.5):(m.metalness>0.6?1.1:0.9));});}
-    // Tyre sidewall lip: matte compound colour (no emissive glow), recoloured by setTyre.
-    var mPir=new THREE.MeshStandardMaterial({color:tyreCol,roughness:0.82,metalness:0.0});
+    var mT=new THREE.MeshStandardMaterial({color:lin(0xC8C8CE),map:rubT,bumpMap:rubT,bumpScale:0.0035,metalness:0.0,roughness:0.92});
+    var mR=new THREE.MeshPhysicalMaterial({color:lin(0xC8CCD4),metalness:1.0,roughness:0.05});
+    var mG=new THREE.MeshStandardMaterial({color:lin(0x7c7f86),metalness:0.85,roughness:0.3});
+    var mExh=new THREE.MeshStandardMaterial({color:lin(0x6b5a4a),metalness:0.9,roughness:0.35});
+    var mRim=new THREE.MeshPhysicalMaterial({color:lin(0x1a1b1f),metalness:0.9,roughness:0.35});
+    var mRimAcc=new THREE.MeshStandardMaterial({color:lin(accentColor),metalness:0.6,roughness:0.35});
+    var mFace=new THREE.MeshStandardMaterial({map:rimFace(rb?0xD40F2B:accentColor),metalness:0.55,roughness:0.42});
+    var mDisc=new THREE.MeshStandardMaterial({color:lin(0x2c2e33),metalness:0.5,roughness:0.6});
+    var mHelm=new THREE.MeshPhysicalMaterial({map:helmetTex(bodyColor,rb?0xD40F2B:accentColor,rb?0xFFC906:accent2),roughness:0.25,clearcoat:1.0,clearcoatRoughness:0.05});
+    if(envMap){[mBody,mPod,mCover,mNav,mRed,mYel,mC,mR,mG,mRim,mRimAcc,mFace,mHelm,mExh].forEach(function(m){m.envMap=envMap;m.envMapIntensity=(m.metalness>0.6?1.1:0.8);});}
+    var mPir=new THREE.MeshStandardMaterial({color:lin(tyreCol),roughness:0.82,metalness:0.0});
+
     function mk(geo,mat,x,y,z,rx,ry,rz){var m=new THREE.Mesh(geo,mat);m.position.set(x||0,y||0,z||0);m.rotation.set(rx||0,ry||0,rz||0);return m;}
     function bx(w,h,d,mat,x,y,z,rx,ry,rz){return mk(new THREE.BoxGeometry(w,h,d),mat,x,y,z,rx,ry,rz);}
     function cy(r1,r2,h,s,mat,x,y,z,rx,ry,rz){return mk(new THREE.CylinderGeometry(r1,r2,h,s),mat,x,y,z,rx,ry,rz);}
-    function wing(span,chord,thick,mat,x,y,z,ryRot){var sh=new THREE.Shape(),t=thick*0.5;sh.moveTo(0,0);sh.bezierCurveTo(chord*0.1,t,chord*0.4,t,chord,0);sh.bezierCurveTo(chord*0.4,-t,chord*0.1,-t,0,0);var geo=new THREE.ExtrudeGeometry(sh,{depth:span,bevelEnabled:false,steps:1});geo.translate(0,0,-span*0.5);var m=new THREE.Mesh(geo,mat);m.position.set(x||0,y||0,z||0);m.rotation.y=ryRot||0;return m;}
-    function tube3(ax,ay,az,bx2,by2,bz2,cx2,cy2,cz2,r,mat){var crv=new THREE.QuadraticBezierCurve3(new THREE.Vector3(ax,ay,az),new THREE.Vector3(bx2,by2,bz2),new THREE.Vector3(cx2,cy2,cz2));return new THREE.Mesh(new THREE.TubeGeometry(crv,20,r,8,false),mat);}
-    function bar(ax,ay,az,ex,ey,ez,r,mat){var dx=ex-ax,dy=ey-ay,dz=ez-az,len=Math.sqrt(dx*dx+dy*dy+dz*dz);var m=new THREE.Mesh(new THREE.CylinderGeometry(r,r,len,6),mat);m.position.set((ax+ex)/2,(ay+ey)/2,(az+ez)/2);var q=new THREE.Quaternion();q.setFromUnitVectors(new THREE.Vector3(0,1,0),new THREE.Vector3(dx/len,dy/len,dz/len));m.setRotationFromQuaternion(q);return m;}
-    function add(m){g.add(m);}
     function rbx(w,h,d,r,mat,x,y,z,rx,ry,rz){return mk(roundedBox(w,h,d,r),mat,x,y,z,rx,ry,rz);}
+    function tube3(ax,ay,az,bx2,by2,bz2,cx2,cy2,cz2,r,mat){var crv=new THREE.QuadraticBezierCurve3(new THREE.Vector3(ax,ay,az),new THREE.Vector3(bx2,by2,bz2),new THREE.Vector3(cx2,cy2,cz2));return new THREE.Mesh(new THREE.TubeGeometry(crv,20,r,10,false),mat);}
+    // Aero-faired strut (wishbone leg): flat elliptical section, chord kept horizontal.
+    function strut(ax,ay,az,ex,ey,ez,r,mat){var dx=ex-ax,dy=ey-ay,dz=ez-az,len=Math.sqrt(dx*dx+dy*dy+dz*dz);
+      var geo=new THREE.CylinderGeometry(r,r,len,8);geo.scale(2.4,1,0.55);
+      var m=new THREE.Mesh(geo,mat);m.position.set((ax+ex)/2,(ay+ey)/2,(az+ez)/2);
+      var q=new THREE.Quaternion();q.setFromUnitVectors(new THREE.Vector3(0,1,0),new THREE.Vector3(dx/len,dy/len,dz/len));m.setRotationFromQuaternion(q);return m;}
+    function add(m){g.add(m);return m;}
     var decals=new THREE.Group();g.userData.decals=decals;
-    function decal(tex,w,h,x,y,z,rx,ry,rz){var m=new THREE.Mesh(new THREE.PlaneGeometry(w,h),new THREE.MeshStandardMaterial({map:tex,transparent:true,roughness:0.4,metalness:0.0,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2}));m.position.set(x||0,y||0,z||0);m.rotation.set(rx||0,ry||0,rz||0);m.userData.isDecal=true;decals.add(m);return m;}
-    // Superellipse cross-section loft. p<1 squares off the section (flat top deck + flatter
-    // sides + defined shoulder line) so the body reads as a real slab-sided monocoque, not a
-    // round tube. p defaults to 1 (plain ellipse).
-    function loftBody(secs,mat,rad,p){rad=rad||18;p=p||1;function se(t){return (t<0?-1:1)*Math.pow(Math.abs(t),p);}var n=secs.length,pos=[],uv=[],idx=[],i,j;for(i=0;i<n;i++){var s=secs[i];for(j=0;j<=rad;j++){var a=j/rad*PI*2;pos.push(s[0],s[3]+se(Math.cos(a))*s[2],se(Math.sin(a))*s[1]);uv.push(j/rad,i/(n-1));}}for(i=0;i<n-1;i++)for(j=0;j<rad;j++){var aa=i*(rad+1)+j,bb=aa+rad+1;idx.push(aa,bb,aa+1,bb,bb+1,aa+1);}var geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));geo.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));geo.setIndex(idx);geo.computeVertexNormals();return new THREE.Mesh(geo,mat);}
-    // Slab-sided superellipse hull (halfW > halfH, flat top deck) with a pronounced coke-bottle
-    // waist that necks hard ahead of the rear wheels.
-    // Section = [x, halfWidth, halfHeight, yCentre]; p=0.62 squares off the cross-section.
-    add(loftBody([
-      [ 1.62,0.13,0.10,0.00],[ 1.34,0.23,0.15,0.01],[ 1.02,0.34,0.20,0.02],
-      [ 0.64,0.44,0.24,0.02],[ 0.30,0.50,0.23,0.02],[-0.05,0.50,0.22,0.02],
-      [-0.40,0.42,0.20,0.03],[-0.74,0.28,0.18,0.05],[-1.06,0.21,0.17,0.06],
-      [-1.40,0.16,0.14,0.06],[-1.74,0.10,0.09,0.06]
-    ],mNav,26,0.62));
-    add(cy(0.205,0.225,0.05,22,mC,0.32,0.305,0));
-    // Slim blade nose: a rounded-rectangle section (taller-than-wide chisel) that tapers and
-    // drops in Y from the chassis front down toward the front-wing mount — the modern F1 look.
-    // Same superellipse squaring (p=0.62).
-    add(loftBody([
-      [1.62,0.13,0.105,0.000],[1.95,0.115,0.105,-0.005],[2.30,0.095,0.095,-0.018],
-      [2.62,0.072,0.082,-0.035],[2.88,0.050,0.064,-0.052],[3.02,0.030,0.044,-0.066]
-    ],mNav,22,0.62));
-    add(cy(0.022,0.022,0.06,8,mRed,3.10,-0.05,0,0,0,-PI/2));
-    var fw=new THREE.Group();function addFW(m){fw.add(m);}
-    addFW(wing(2.12,0.30,0.040,mC,2.86,-0.245,0,0));addFW(wing(1.94,0.24,0.036,mC,2.66,-0.200,0,0));addFW(wing(1.74,0.18,0.030,mC,2.48,-0.158,0,0));
-    [-1.03,1.03].forEach(function(z){
-      addFW(rbx(0.52,0.34,0.034,0.04,mC,2.66,-0.10,z));      // carbon endplate (taller, thinner, sharper)
-      addFW(rbx(0.05,0.34,0.045,0.02,mRed,2.905,-0.10,z));   // thin red leading-edge strip
-      addFW(rbx(0.52,0.028,0.05,0.012,mYel,2.66,0.055,z));   // yellow top pinstripe
-      addFW(rbx(0.20,0.10,0.05,0.04,mC,2.84,-0.30,z));       // carbon footplate
-    });
-    [-0.20,0.20].forEach(function(z){addFW(rbx(0.06,0.24,0.04,0.02,mC,2.72,-0.075,z));});
-    if(carNum!=null){[0.205,-0.205].forEach(function(nz){decal(roundel(carNum,accentColor,0xffffff),0.34,0.34,2.02,0.12,nz,0,nz>0?0:PI,0);});}
-    add(fw);g.userData.fw=fw;
-    [-0.53,0.53].forEach(function(z){
-      var sg=z>0?1:-1;
-      // Ground-effect sidepod: a tall, narrow inlet mouth at the front whose top surface ramps
-      // down and inward (downwash) into the coke-bottle, with the section squared off (p=0.5)
-      // for the flat-topped, undercut look.
-      var pod=loftBody([
-        [ 0.68,0.090,0.190,0.015],[ 0.48,0.190,0.205,0.000],[ 0.12,0.225,0.175,-0.015],
-        [-0.26,0.205,0.135,-0.030],[-0.56,0.150,0.092,-0.040],[-0.74,0.085,0.055,-0.040]
-      ],mNav,22,0.5);
-      pod.position.z=sg*0.62;add(pod);
-      add(cy(0.105,0.135,0.09,16,mC,0.70,0.02,sg*0.62,0,0,PI/2));
-      add(bx(1.32,0.09,0.17,mC,-0.08,-0.17,z*0.72,0,0,sg*0.20));
-      add(rbx(0.84,0.30,0.012,0.04,mRed,-0.14,0.00,z+sg*0.172));
-      add(bx(0.09,0.20,0.08,mC,0.42,0.07,z));add(rbx(1.18,0.07,0.24,0.03,mFl,-0.40,-0.23,z));
-      decal(liveryFlank(bodyColor,accentColor),1.10,0.30,0.02,0.04,z*1.58,0,z>0?0:PI,0);
-      if(detailed){var intake=new THREE.Mesh(new THREE.CylinderGeometry(0.080,0.150,0.07,18),mIntake);intake.scale.set(1.0,1,1.10);intake.rotation.z=PI/2;intake.position.set(0.685,0.02,sg*0.62);add(intake);}
-    });
-    for(var bi=0;bi<3;bi++){[-0.34-bi*0.09,0.34+bi*0.09].forEach(function(z){add(bx(0.09,0.20,0.03,mC,0.84,-0.04,z));});}
-    var ecPts=[new THREE.Vector2(0,0),new THREE.Vector2(0.085,0.10),new THREE.Vector2(0.195,0.26),new THREE.Vector2(0.260,0.35),new THREE.Vector2(0.240,0.25),new THREE.Vector2(0.185,0.10),new THREE.Vector2(0,0)];
-    var ecMesh=new THREE.Mesh(new THREE.LatheGeometry(ecPts,20),mNav);ecMesh.rotation.z=PI/2;ecMesh.scale.set(1,0.054,1);ecMesh.position.set(-0.20,0.18,0);add(ecMesh);
-    add(bx(0.70,0.040,0.050,mGold,-0.22,0.485,0,0,0,0.07));
-    // Shark-fin engine cover: a thin tall carbon fin on the centreline sweeping back from behind
-    // the airbox down to the rear wing — the signature modern-F1 spine.
-    var finSh=new THREE.Shape();
-    finSh.moveTo(0.05,0.26);
-    finSh.lineTo(0.05,0.52);
-    finSh.bezierCurveTo(-0.55,0.52,-1.15,0.46,-1.55,0.40);
-    finSh.lineTo(-1.86,0.245);
-    finSh.lineTo(-1.86,0.185);
-    finSh.lineTo(-1.0,0.185);
-    finSh.lineTo(0.05,0.26);
-    var finGeo=new THREE.ExtrudeGeometry(finSh,{depth:0.020,bevelEnabled:false});finGeo.translate(0,0,-0.010);
-    add(new THREE.Mesh(finGeo,mC));
-    // ORACLE on both faces of the shark fin, tilted (rz) to follow the fin's sloping top edge.
-    [-1,1].forEach(function(sg){decal(liveryFin(0x111111,accentColor),0.72,0.18,-0.86,0.335,sg*0.014,0,sg>0?0:PI,sg*0.05);});
-    [-0.30,0.30].forEach(function(z){decal(liveryFlank(bodyColor,accentColor),1.30,0.28,-0.25,0.13,z,0,z>0?0:PI,0);});
-    var abx=new THREE.Mesh(new THREE.CylinderGeometry(0.11,0.16,0.46,3),mNav);abx.rotation.z=PI/2;abx.rotation.x=PI;abx.position.set(0.28,0.46,0);add(abx);
-    add(cy(0.085,0.085,0.05,16,mC,0.50,0.49,0,0,0,PI/2));
-    // Halo: matte-black carbon, real teardrop hoop. Front aero blade (haloPost) rises from the
-    // cockpit rim to the hoop apex; two side rails bow out around the driver's head and converge
-    // to low rear mounts; short struts foot the mounts to the chassis deck. All grouped under
-    // haloGrp so cockpit mode can hide the whole hoop out of the driver's eyeline; haloPost is
-    // kept as a single mesh reference because other code grabs it via userData.haloPost.
-    var haloGrp=new THREE.Group();
-    var haloPost=bx(0.085,0.345,0.050,mC,0.665,0.495,0,0,0,0.19);haloGrp.add(haloPost);g.userData.haloPost=haloPost;
-    [-1,1].forEach(function(sg){haloGrp.add(tube3(0.64,0.66,0, 0.34,0.64,sg*0.34, -0.02,0.54,sg*0.20, 0.030,mC));});
-    haloGrp.add(bar(-0.02,0.54,-0.20,0.06,0.30,-0.20,0.022,mC));haloGrp.add(bar(-0.02,0.54,0.20,0.06,0.30,0.20,0.022,mC));
-    add(haloGrp);g.userData.halo=haloGrp;
-    [-0.26,0.26].forEach(function(mz){
-      var sg=mz>0?1:-1;
-      add(bar(0.40,0.30,mz*0.92,0.53,0.44,mz,0.012,mC));
-      var hous=mk(new THREE.BoxGeometry(0.085,0.090,0.150),mNav,0.535,0.455,mz);hous.rotation.y=sg*0.20;add(hous);
-      add(mk(new THREE.BoxGeometry(0.020,0.094,0.154),mRed,0.560,0.455,mz,0,sg*0.20,0));
-      var face=mk(new THREE.PlaneGeometry(0.066,0.090),mR,0.498,0.455,mz);face.rotation.y=-PI/2+sg*0.22;add(face);
-    });
-    var helm=mk(new THREE.SphereGeometry(0.14,24,18),mNav,0.41,0.36,0);helm.scale.set(1.2,0.92,1.1);g.userData.helmet=helm;add(helm);
-    add(rbx(3.12,0.042,1.80,0.05,mFl,-0.08,-0.21,0));
-    // Floor-edge fences + front splitter: the raised carbon floor edge and forward lip that read
-    // as ground-effect aero rather than a flat slab.
-    [-0.86,0.86].forEach(function(z){add(rbx(2.60,0.090,0.022,0.02,mFl,-0.15,-0.172,z));});
-    add(rbx(0.34,0.046,1.24,0.03,mFl,1.55,-0.205,0));
-    for(var ds=-3;ds<=3;ds++){add(bx(0.64,0.13,0.03,mFl,-1.83,-0.15,ds*0.245));}
-    add(rbx(0.42,0.030,1.60,0.03,mFl,-1.830,-0.146,0,0,0,2.719));
-    if(detailed){for(var dfi=-2;dfi<=2;dfi++){add(bx(0.36,0.13,0.022,mFloor,-1.92,-0.13,dfi*0.155,0,0,0.20));}}
-    if(detailed){
-      // Bargeboards / turning vanes ahead of the sidepods (angled carbon fins).
-      [-0.46,0.46].forEach(function(z){var sg=z>0?1:-1;
-        add(rbx(0.34,0.22,0.010,0.02,mC,0.88,-0.03,z,0,sg*0.34,0));
-        add(rbx(0.22,0.15,0.010,0.02,mC,0.97,-0.06,z*0.82,0,sg*0.30,0));
-      });
-      // Suspension pushrods: thin diagonal struts from the upright up to the chassis.
-      [[1.72,0.80,1.40,0.20],[-1.52,0.88,-1.20,0.18]].forEach(function(s){
-        [1,-1].forEach(function(sgz){add(bar(s[0],-0.10,sgz*s[1],s[2],0.16,sgz*s[3],0.013,mG));});
-      });
+    function decal(tex,w,h,x,y,z,rx,ry,rz){var m=new THREE.Mesh(new THREE.PlaneGeometry(w,h),new THREE.MeshStandardMaterial({map:srgb(tex),transparent:true,roughness:0.4,metalness:0.0,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2}));m.position.set(x||0,y||0,z||0);m.rotation.set(rx||0,ry||0,rz||0);m.userData.isDecal=true;decals.add(m);return m;}
+
+    // Superellipse loft. secs = [x, halfWidth, yTop, yBottom], front to rear. p<1 squares the
+    // section off. uv = (along the part, around): the livery sheets are painted in that space.
+    // o.hole = [xRear, xFront, halfAngle] leaves the top open there (the cockpit opening).
+    function loft(secs,mat,o){
+      o=o||{};var rad=o.rad||28,p=o.p||1,x0=secs[0][0],len=x0-secs[secs.length-1][0];
+      function se(t){return (t<0?-1:1)*Math.pow(Math.abs(t),p);}
+      var n=secs.length,pos=[],uv=[],idx=[],i,j;
+      for(i=0;i<n;i++){var s=secs[i],yc=(s[2]+s[3])/2,hh=(s[2]-s[3])/2;
+        for(j=0;j<=rad;j++){var a=j/rad*PI*2;pos.push(s[0],yc+se(Math.cos(a))*hh,(s[4]||0)+se(Math.sin(a))*s[1]);uv.push((x0-s[0])/len,j/rad);}}
+      for(i=0;i<n-1;i++)for(j=0;j<rad;j++){
+        if(o.hole){var xm=(secs[i][0]+secs[i+1][0])/2,am=(j+0.5)/rad*PI*2;am=Math.min(am,PI*2-am);
+          if(xm>o.hole[0]&&xm<o.hole[1]&&am<o.hole[2]) continue;}
+        var aa=i*(rad+1)+j,bb=aa+rad+1;idx.push(aa,bb,aa+1,bb,bb+1,aa+1);}
+      var geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+      geo.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));geo.setIndex(idx);geo.computeVertexNormals();
+      return new THREE.Mesh(geo,mat);
     }
-    add(bx(0.33,0.23,0.42,mNav,-1.71,0.07,0));add(bx(0.54,0.065,0.90,mC,-1.85,0.19,0));
-    add(bar(-1.62,0.185,-0.13,-2.00,0.661,-0.18,0.018,mC));add(bar(-1.62,0.185,0.13,-2.00,0.661,0.18,0.018,mC));
-    var rw=new THREE.Group();function addRW(m){rw.add(m);}
-    addRW(wing(1.60,0.27,0.058,mC,-2.03,0.69,0,0));addRW(wing(1.48,0.18,0.046,mC,-1.87,0.63,0,0));
-    [-0.80,0.80].forEach(function(z){
-      addRW(rbx(0.31,0.60,0.030,0.04,mC,-1.97,0.41,z));      // carbon endplate (thinner)
-      addRW(rbx(0.05,0.60,0.040,0.02,mRed,-2.10,0.41,z));    // thin red trailing-edge strip
-      addRW(rbx(0.31,0.030,0.045,0.012,mYel,-1.97,0.69,z));  // yellow top pinstripe
+    // Swept wing element along z. f(t), t in [-1,1] -> {x: leading-edge x, y, z, c: chord,
+    // th: thickness ratio, a: pitch (trailing edge up), cm: camber}. Inverted cambered
+    // NACA-style section, capped at both tips.
+    function sweep(n,f,mat){
+      var M=10,ring=[],k;
+      for(k=0;k<=M;k++)ring.push([(1-Math.cos(PI*k/M))/2,1]);
+      for(k=M-1;k>=1;k--)ring.push([(1-Math.cos(PI*k/M))/2,-1]);
+      var R=ring.length,pos=[],uv=[],idx=[],i,r;
+      for(i=0;i<=n;i++){var q=f(-1+2*i/n),ca=Math.cos(q.a),sa=Math.sin(q.a),th=q.th||0.12,cm=(q.cm==null?0.05:q.cm);
+        for(r=0;r<R;r++){var s=ring[r][0],sg=ring[r][1];
+          var yt=5*th*(0.2969*Math.sqrt(s)-0.126*s-0.3516*s*s+0.2843*s*s*s-0.1036*s*s*s*s);
+          var lx=-s*q.c,ly=(-cm*4*s*(1-s)+sg*yt)*q.c;
+          pos.push(q.x+lx*ca+ly*sa,q.y-lx*sa+ly*ca,q.z);uv.push(s,i/n);}}
+      for(i=0;i<n;i++)for(r=0;r<R;r++){var a0=i*R+r,b0=i*R+(r+1)%R;idx.push(a0,a0+R,b0,b0,a0+R,b0+R);}
+      [0,n].forEach(function(ii){var b=ii*R;for(r=1;r<R-1;r++){if(ii===0)idx.push(b,b+r,b+r+1);else idx.push(b,b+r+1,b+r);}});
+      var geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+      geo.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));geo.setIndex(idx);geo.computeVertexNormals();
+      return new THREE.Mesh(geo,mat);
+    }
+    // Flat plate from an (x,y) outline, extruded `t` thick and centred on z.
+    function plate(pts,t,mat,z){var sh=new THREE.Shape();sh.moveTo(pts[0][0],pts[0][1]);for(var i=1;i<pts.length;i++)sh.lineTo(pts[i][0],pts[i][1]);sh.closePath();
+      var geo=new THREE.ExtrudeGeometry(sh,{depth:t,bevelEnabled:false});geo.translate(0,0,-t/2+(z||0));return new THREE.Mesh(geo,mat);}
+
+    // --- Monocoque + raised blade nose, open cockpit between x 0.14 and 1.02 ---
+    add(loft([
+      [ 3.02,0.050,-0.300,-0.372],[ 2.90,0.068,-0.268,-0.370],[ 2.70,0.090,-0.215,-0.362],
+      [ 2.45,0.112,-0.150,-0.345],[ 2.18,0.140,-0.080,-0.320],[ 1.90,0.168,-0.020,-0.295],
+      [ 1.62,0.195, 0.030,-0.280],[ 1.34,0.222, 0.062,-0.285],[ 1.02,0.258, 0.076,-0.310],
+      [ 0.80,0.282, 0.078,-0.360],[ 0.55,0.300, 0.072,-0.420],[ 0.30,0.300, 0.068,-0.470],
+      [ 0.14,0.292, 0.070,-0.480],[-0.10,0.270, 0.050,-0.480],[-0.45,0.230, 0.000,-0.480],
+      [-0.80,0.190,-0.055,-0.478],[-1.15,0.150,-0.105,-0.462],[-1.48,0.122,-0.140,-0.430],
+      [-1.80,0.096,-0.170,-0.380],[-2.05,0.060,-0.205,-0.300]
+    ],mBody,{p:0.56,rad:32,hole:[0.14,1.02,0.62]}));
+    // Cockpit tub (open-top box seen through the opening) + padded rim + headrest.
+    var tub=new THREE.Mesh(new THREE.BoxGeometry(0.88,0.32,0.40),[mBlack,mBlack,mHide,mBlack,mBlack,mBlack]);
+    tub.position.set(0.58,-0.09,0);tub.userData.keep=true;add(tub);
+    var rimT=new THREE.TorusGeometry(1,0.045,8,40);rimT.rotateX(PI/2);rimT.scale(0.445,0.55,0.185);
+    add(mk(rimT,mBlack,0.58,0.074,0));
+    [-1,1].forEach(function(sg){add(rbx(0.30,0.07,0.08,0.03,mBlack,0.24,0.085,sg*0.16));});
+
+    // --- Engine cover with airbox above the driver's head, tapering to the gearbox ---
+    add(loft([
+      [ 0.22,0.090,0.240,0.060],[ 0.12,0.120,0.330,0.050],[-0.05,0.150,0.322,0.020],
+      [-0.30,0.165,0.265,-0.020],[-0.60,0.150,0.170,-0.070],[-0.92,0.118,0.070,-0.120],
+      [-1.25,0.086,-0.030,-0.160],[-1.63,0.050,-0.130,-0.200]
+    ],mCover,{p:0.72,rad:24}));
+    var abx=mk(new THREE.CircleGeometry(1,24),mBlack,0.214,0.155,0,0,PI/2,0);abx.scale.set(0.072,0.075,1);add(abx);
+    // Shark fin running back to the rear wing.
+    add(plate([[-0.40,0.27],[-1.86,0.12],[-1.88,0.04],[-1.25,-0.01],[-0.40,0.22]],0.010,mC));
+
+    // --- Ground-effect sidepods: wide letterbox inlet with overbite, deep undercut, downwash ramp ---
+    [-1,1].forEach(function(sg){
+      // section z-centres pull inboard toward the rear: the coke-bottle waist into the gearbox
+      var pod=loft([
+        [ 0.66,0.150,0.020,-0.165,0.43],[ 0.55,0.205,0.040,-0.215,0.43],[ 0.30,0.225,0.030,-0.280,0.425],
+        [ 0.00,0.215,-0.025,-0.335,0.41],[-0.35,0.180,-0.120,-0.385,0.375],[-0.70,0.135,-0.225,-0.420,0.315],
+        [-1.00,0.088,-0.310,-0.445,0.245],[-1.18,0.050,-0.370,-0.460,0.20]
+      ].map(function(r){return [r[0],r[1],r[2],r[3],sg*r[4]];}),mPod,{p:0.5,rad:28});
+      add(pod);
+      var mouth=mk(new THREE.PlaneGeometry(0.27,0.16),mBlack,0.645,-0.070,sg*0.43,0,PI/2,0);add(mouth);
+      // mirrors on stalks off the cockpit sides
+      add(strut(0.86,0.05,sg*0.27,0.80,0.13,sg*0.40,0.008,mC));
+      add(rbx(0.07,0.06,0.15,0.02,mNav,0.80,0.15,sg*0.43,0,sg*0.18,0));
+      add(mk(new THREE.PlaneGeometry(0.13,0.048),mR,0.763,0.15,sg*0.43,0,-PI/2+sg*0.18,0));
     });
-    if(detailed){addRW(wing(1.30,0.17,0.034,mC,-2.00,0.20,0,0));}
+
+    // --- Floor: wide plank with edge wings, tapering between the rear tyres into the diffuser ---
+    var fl=plate([[1.36,-0.26],[1.12,-0.52],[0.80,-0.80],[-0.92,-0.83],[-1.08,-0.70],[-1.20,-0.50],[-2.02,-0.48],
+      [-2.02,0.48],[-1.20,0.50],[-1.08,0.70],[-0.92,0.83],[0.80,0.80],[1.12,0.52],[1.36,0.26]],0.026,mFl);
+    fl.rotation.x=PI/2;fl.position.y=-0.487;add(fl);
+    [-1,1].forEach(function(sg){
+      add(rbx(1.56,0.055,0.012,0.006,mC,-0.08,-0.462,sg*0.815,sg*0.55,0,0));        // edge wing curl
+      for(var fi=0;fi<4;fi++) add(plate([[1.38,-0.50],[0.95,-0.50],[1.0,-0.40],[1.38,-0.44]],0.008,mFl,sg*(0.10+fi*0.075)));  // floor fences
+      add(plate([[-1.20,-0.50],[-2.02,-0.50],[-2.02,-0.29],[-1.25,-0.49]],0.012,mFl,sg*0.48));   // diffuser side wall
+    });
+    var dr=rbx(0.84,0.016,0.96,0.008,mFl,-1.62,-0.395,0,0,0,-0.262);add(dr);
+    for(var ds=-2;ds<=2;ds++) add(plate([[-1.30,-0.50],[-2.02,-0.50],[-2.02,-0.30],[-1.30,-0.48]],0.008,mFl,ds*0.17));
+
+    // --- Front wing: 4 elements sweeping up/back into curved endplates ---
+    var fw=new THREE.Group();fw.position.x=2.9;
+    function addFW(m){m.position.x-=2.9;fw.add(m);}
+    var SPAN=0.93;
+    function el(x,y,c,a0,da,dy,dx,th){return function(t){var u=Math.abs(t);return {x:x-dx*u*u,y:y+dy*u*u,z:t*SPAN,c:c,a:a0+da*u,th:th,cm:0.05};};}
+    addFW(sweep(24,el(3.06,-0.470,0.27,0.04,0.06,0.02,0.04,0.10),mC));
+    addFW(sweep(24,el(2.82,-0.450,0.19,0.28,0.26,0.06,0.10,0.11),mNav));
+    addFW(sweep(24,el(2.67,-0.418,0.15,0.48,0.32,0.10,0.15,0.11),mNav));
+    addFW(sweep(24,el(2.555,-0.378,0.12,0.66,0.34,0.14,0.19,0.12),mRed));
+    [-1,1].forEach(function(sg){
+      addFW(plate([[3.08,-0.492],[2.36,-0.492],[2.32,-0.40],[2.36,-0.250],[2.52,-0.232],[2.82,-0.33],[3.08,-0.430]],0.016,mC,sg*SPAN));
+      addFW(plate([[2.52,-0.240],[2.36,-0.256],[2.34,-0.30],[2.82,-0.34],[2.82,-0.328]],0.020,mRed,sg*SPAN));
+      addFW(rbx(0.40,0.012,0.12,0.005,mC,2.70,-0.495,sg*(SPAN-0.06)));
+    });
+    add(fw);g.userData.fw=fw;
+
+    // --- Front suspension (carbon-faired wishbones, pull-rod, track rod) + wheel-wake winglets ---
+    [-1,1].forEach(function(sg){
+      var zu=sg*0.60,zc=sg*0.16;
+      add(strut(1.72,-0.08,zu,1.98,-0.02,zc,0.012,mC));add(strut(1.72,-0.08,zu,1.42,-0.01,zc,0.012,mC));
+      add(strut(1.72,-0.34,zu,2.02,-0.29,zc,0.012,mC));add(strut(1.72,-0.34,zu,1.38,-0.29,zc,0.012,mC));
+      add(strut(1.70,-0.09,zu,1.55,-0.27,sg*0.18,0.008,mC));
+      add(strut(1.80,-0.20,zu,1.86,-0.17,zc,0.007,mC));
+      add(sweep(4,function(t){return {x:1.86,y:0.15,z:sg*0.70+t*0.11,c:0.20,a:-0.10,th:0.10,cm:0.03};},mC));
+      add(cy(0.11,0.11,0.06,18,mBlack,1.72,-0.22,sg*0.59,PI/2,0,0));   // brake duct drum
+    });
+    // --- Rear suspension (pushrods + wishbones to the gearbox) ---
+    [-1,1].forEach(function(sg){
+      var zu=sg*0.54,zc=sg*0.10;
+      add(strut(-1.52,-0.07,zu,-1.30,-0.10,zc,0.012,mC));add(strut(-1.52,-0.07,zu,-1.72,-0.12,zc,0.012,mC));
+      add(strut(-1.52,-0.35,zu,-1.28,-0.36,zc,0.012,mC));add(strut(-1.52,-0.35,zu,-1.74,-0.36,zc,0.012,mC));
+      add(strut(-1.50,-0.34,zu,-1.40,-0.14,zc,0.008,mC));
+      add(cy(0.11,0.11,0.06,18,mBlack,-1.52,-0.22,sg*0.53,PI/2,0,0));
+    });
+
+    // --- Rear wing: spoon mainplane + DRS flap between curved endplates, swan-neck pylon, beam wing ---
+    var rw=new THREE.Group();rw.position.x=-1.95;
+    function addRW(m){m.position.x+=1.95;rw.add(m);}
+    var RS=0.475;
+    addRW(sweep(22,function(t){var u=Math.abs(t);return {x:-1.94,y:0.140+0.030*(1-u*u)-Math.max(0,u-0.82)*0.30,z:t*RS,c:0.285-0.05*u*u,a:0.12,th:0.11,cm:0.07};},mNav));
+    var flap=sweep(22,function(t){var u=Math.abs(t);return {x:-2.075,y:0.205+0.015*(1-u*u)-Math.max(0,u-0.85)*0.25,z:t*RS,c:0.165,a:0.62,th:0.10,cm:0.05};},mNav);
+    addRW(flap);
+    [-1,1].forEach(function(sg){
+      addRW(plate([[-1.87,-0.10],[-1.86,0.20],[-1.94,0.29],[-2.08,0.335],[-2.24,0.325],[-2.275,0.20],[-2.22,0.02],[-2.08,-0.14],[-1.95,-0.16]],0.014,mNav,sg*(RS+0.007)));
+      addRW(plate([[-2.08,0.335],[-2.24,0.325],[-2.275,0.20],[-2.25,0.20],[-2.22,0.30],[-2.08,0.318]],0.018,mRed,sg*(RS+0.007)));
+    });
+    addRW(plate([[-1.68,-0.17],[-1.93,0.15],[-2.04,0.15],[-1.84,-0.19]],0.018,mC));
+    addRW(sweep(14,function(t){return {x:-1.97,y:-0.215,z:t*0.40,c:0.14,a:0.22,th:0.11,cm:0.06};},mC));
+    addRW(sweep(14,function(t){return {x:-2.08,y:-0.165,z:t*0.40,c:0.11,a:0.50,th:0.11,cm:0.05};},mC));
     add(rw);g.userData.rw=rw;
-    // small ORACLE marks on the rear-wing endplate outer faces — reparented into rw so they
-    // follow the wing when damage tilts it (decal() parks them in the decals group otherwise)
-    [-0.80,0.80].forEach(function(z){var so=z>0?1:-1;rw.add(decal(liveryFin(0x111111,accentColor),0.26,0.065,-1.97,0.55,z+so*0.017,0,z>0?0:PI,0));});
-    // FIA rain light: a vertical LED-matrix panel (white-hot centres bleeding to neon red)
-    // drawn once and used as map+emissiveMap so individual LEDs resolve up close. emissive
-    // stays white so the loop drives brightness purely via emissiveIntensity.
-    var ledCv=document.createElement('canvas');ledCv.width=40;ledCv.height=80;var ledG=ledCv.getContext('2d');
+    [-1,1].forEach(function(sg){rw.add(decal(liveryFin(bodyColor,rb?0xD40F2B:accentColor),0.26,0.065,-2.05+1.95,0.09,sg*(RS+0.016),0,sg>0?0:PI,0));});
+
+    // Exhaust + lights. Rain light is an LED matrix on the crash structure; brake blades sit on
+    // the endplate trailing edges. emissive stays white so the loop drives brightness.
+    add(cy(0.040,0.046,0.12,16,mExh,-1.98,-0.135,0,0,0,PI/2));
+    add(cy(0.030,0.030,0.125,16,mBlack,-1.985,-0.135,0,0,0,PI/2));
+    var ledCv=cvs(40,80),ledG=ledCv.getContext('2d');
     ledG.fillStyle='#08080b';ledG.fillRect(0,0,40,80);
     for(var lr=0;lr<7;lr++)for(var lc=0;lc<3;lc++){var ldx=8+lc*12,ldy=9+lr*10.4;
       var lg=ledG.createRadialGradient(ldx,ldy,0.5,ldx,ldy,4.4);
       lg.addColorStop(0,'#ffe6ee');lg.addColorStop(0.4,'#ff2540');lg.addColorStop(1,'rgba(255,20,60,0)');
       ledG.fillStyle=lg;ledG.beginPath();ledG.arc(ldx,ldy,4.4,0,6.283);ledG.fill();}
-    var ledTex=new THREE.CanvasTexture(ledCv);
+    var ledTex=srgb(new THREE.CanvasTexture(ledCv));
     var mTail=new THREE.MeshStandardMaterial({color:0xffffff,map:ledTex,emissiveMap:ledTex,emissive:0xffffff,emissiveIntensity:0.7,roughness:0.35});
-    // Endplate brake lights: slim full-height neon blades on the wing trailing edges.
-    var mTail2=new THREE.MeshStandardMaterial({color:0x30050c,emissive:0xff2348,emissiveIntensity:0.7,roughness:0.4});
+    var mTail2=new THREE.MeshStandardMaterial({color:lin(0x30050c),emissive:lin(0xff2348),emissiveIntensity:0.7,roughness:0.4});
     var mDrs=new THREE.MeshStandardMaterial({color:0x0a0a0a,emissive:0x00ff66,emissiveIntensity:0.0,roughness:0.5});
-    var mHead=new THREE.MeshStandardMaterial({color:0x222222,emissive:0xfff2dc,emissiveIntensity:0.45,roughness:0.5});
-    add(bx(0.075,0.26,0.145,mTail,-2.07,0.02,0));
-    [-0.80,0.80].forEach(function(z){add(bx(0.030,0.56,0.046,mTail2,-2.125,0.41,z));});
-    add(bx(0.04,0.05,0.16,mDrs,-2.07,0.58,0));
-    [-0.12,0.12].forEach(function(z){add(bx(0.04,0.05,0.06,mHead,2.90,-0.05,z));});
-    g.userData.tailMat=mTail;g.userData.tailMat2=mTail2;g.userData.drsMat=mDrs;g.userData.bodyMat=mNav;
-    [[1.72,-0.80],[1.72,0.80]].forEach(function(w){var wx=w[0],wz=w[1],ci=wz>0?0.22:-0.22;add(bar(wx,0.00,wz,1.52,0.08,ci,0.016,mG));add(bar(wx,0.00,wz,1.18,0.06,ci,0.016,mG));add(bar(wx,-0.28,wz,1.50,-0.22,ci,0.016,mG));add(bar(wx,-0.28,wz,1.16,-0.22,ci,0.016,mG));});
-    [[-1.52,-0.88],[-1.52,0.88]].forEach(function(w){var wx=w[0],wz=w[1],ci=wz>0?0.24:-0.24;add(bar(wx,0.00,wz,-1.10,0.06,ci,0.016,mG));add(bar(wx,0.00,wz,-1.42,0.04,ci,0.016,mG));add(bar(wx,-0.28,wz,-1.12,-0.20,ci,0.016,mG));add(bar(wx,-0.28,wz,-1.44,-0.18,ci,0.016,mG));});
+    var tl=bx(0.03,0.075,0.12,mTail,-2.065,-0.25,0);tl.userData.keep=true;add(tl);
+    [-1,1].forEach(function(sg){var b=bx(0.012,0.16,0.024,mTail2,-2.272+1.95,0.12,sg*(RS+0.007));b.userData.keep=true;rw.add(b);});
+    var dl=bx(0.02,0.02,0.10,mDrs,-2.16+1.95,0.29,0);dl.userData.keep=true;rw.add(dl);
+    g.userData.tailMat=mTail;g.userData.tailMat2=mTail2;g.userData.drsMat=mDrs;g.userData.bodyMat=mBody;g.userData.paintMats=[mBody,mPod,mCover,mNav];
+
+    // --- Driver + halo ---
+    var helm=mk(new THREE.SphereGeometry(0.118,28,20),mHelm,0.30,0.170,0,0,0,0);helm.scale.set(1.12,0.98,0.94);helm.userData.keep=true;
+    g.userData.helmet=helm;add(helm);
+    var haloGrp=new THREE.Group();
+    var haloPost=strut(0.97,0.07,0,0.74,0.245,0,0.020,mC);haloGrp.add(haloPost);g.userData.haloPost=haloPost;
+    [-1,1].forEach(function(sg){haloGrp.add(tube3(0.74,0.245,0, 0.42,0.27,sg*0.27, 0.06,0.19,sg*0.205,0.026,mC));
+      haloGrp.add(tube3(0.06,0.19,sg*0.205, 0.02,0.15,sg*0.21, 0.04,0.07,sg*0.21,0.024,mC));});
+    add(haloGrp);g.userData.halo=haloGrp;
+
+    // --- Wheels: 18in rims with flush aero covers, low-profile Pirellis. Rotating parts live in an
+    // inner `spin` group (userData.wheels); fronts sit in steer groups (userData.steerW).
     var mSide=new THREE.MeshStandardMaterial({map:tyre(tyreCol),transparent:true,roughness:0.9,metalness:0.0,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2});
-    g.userData.setTyre=function(c){mSide.map=tyre(c);mSide.needsUpdate=true;mPir.color.setHex(c);};
-    // Wheels: the rotating parts live in an inner `spin` group (exposed via userData.wheels
-    // so the game can roll them with speed) and the fronts sit inside a steer group
-    // (userData.steerW). The rim barrel stops short of the face so its end caps never hide
-    // it; the visible face is a dished, bump-mapped 10-spoke rimFace disc, recessed inside
-    // the tyre shoulder, with a hex centre-lock nut in team accent.
+    g.userData.setTyre=function(c){mSide.map=tyre(c);mSide.needsUpdate=true;mPir.color.copy(lin(c));};
+    var wheelSpins=[],wheelSteers=[];
     function addWheel(x,z,tw,steerable){
       var wg=new THREE.Group(),spin=new THREE.Group();
-      var fs=(z>0)?1:-1,fY=fs*tw*0.46;
-      var R=0.340,ri=0.260,hw=tw*0.50;
-      var tp=[new THREE.Vector2(ri,hw+0.004),new THREE.Vector2(ri+0.022,hw-0.002),new THREE.Vector2(R-0.030,hw-0.004),new THREE.Vector2(R-0.006,hw-0.026),new THREE.Vector2(R,hw-0.056),new THREE.Vector2(R,0),new THREE.Vector2(R,-(hw-0.056)),new THREE.Vector2(R-0.006,-(hw-0.026)),new THREE.Vector2(R-0.030,-(hw-0.004)),new THREE.Vector2(ri+0.022,-(hw-0.002)),new THREE.Vector2(ri,-(hw+0.004))];
-      spin.add(mk(new THREE.LatheGeometry(tp,52),mT,0,0,0));
-      spin.add(mk(new THREE.CylinderGeometry(ri-0.002,ri-0.002,tw*0.84,44),mRim,0,0,0));
-      spin.add(mk(new THREE.CylinderGeometry(0.065,0.065,tw+0.032,16),mG,0,0,0));
-      spin.add(mk(new THREE.CylinderGeometry(R-0.008,R-0.008,0.05,40,1,true),mPir,0,fY*0.55,0));
-      spin.add(mk(new THREE.CircleGeometry(ri+0.002,48),mFace,0,fY-fs*0.006,0,-fs*PI/2,0,0));
-      spin.add(mk(new THREE.CylinderGeometry(0.042,0.046,0.034,6),mRimAcc,0,fY,0));
-      spin.add(mk(new THREE.CircleGeometry(R-0.004,36),mSide,0,fs*(hw-0.002),0,-fs*PI/2,0,0));
-      if(detailed){wg.add(mk(new THREE.CylinderGeometry(ri-0.045,ri-0.045,0.026,28),mDisc,0,0,0));wg.add(mk(new THREE.BoxGeometry(0.05,0.11,0.05),mCal,ri*0.55,0,0));}
-      wg.add(spin);wg.rotation.x=PI/2;
-      wheelSpins.push(spin);
+      var fs=(z>0)?1:-1,R=0.340,ri=0.226,hw=tw*0.50;
+      var tp=[new THREE.Vector2(ri,hw+0.004),new THREE.Vector2(ri+0.020,hw-0.002),new THREE.Vector2(R-0.034,hw-0.006),new THREE.Vector2(R-0.008,hw-0.030),
+        new THREE.Vector2(R,hw-0.060),new THREE.Vector2(R,0),new THREE.Vector2(R,-(hw-0.060)),new THREE.Vector2(R-0.008,-(hw-0.030)),
+        new THREE.Vector2(R-0.034,-(hw-0.006)),new THREE.Vector2(ri+0.020,-(hw-0.002)),new THREE.Vector2(ri,-(hw+0.004))];
+      spin.add(mk(new THREE.LatheGeometry(tp,56),mT));
+      spin.add(mk(new THREE.CylinderGeometry(ri-0.002,ri-0.002,tw*0.86,40),mRim));
+      spin.add(mk(new THREE.CylinderGeometry(R-0.010,R-0.010,0.04,44,1,true),mPir,0,fs*hw*0.30,0));
+      spin.add(mk(new THREE.CircleGeometry(ri+0.004,48),mFace,0,fs*(hw-0.010),0,-fs*PI/2,0,0));
+      spin.add(mk(new THREE.CylinderGeometry(0.036,0.040,0.026,6),mRimAcc,0,fs*(hw-0.004),0));
+      spin.add(mk(new THREE.CircleGeometry(R-0.004,40),mSide,0,fs*(hw-0.002),0,-fs*PI/2,0,0));
+      if(detailed){wg.add(mk(new THREE.CylinderGeometry(ri-0.04,ri-0.04,0.024,28),mDisc,0,-fs*0.03,0));}
+      wg.add(spin);wg.rotation.x=PI/2;wheelSpins.push(spin);
       if(steerable){var sgr=new THREE.Group();sgr.position.set(x,-0.22,z);sgr.add(wg);g.add(sgr);wheelSteers.push(sgr);}
       else{wg.position.set(x,-0.22,z);g.add(wg);}
     }
-    var wheelSpins=[],wheelSteers=[];
-    addWheel(1.72,-0.80,0.300,true);addWheel(1.72,0.80,0.300,true);
-    addWheel(-1.52,-0.88,0.405);addWheel(-1.52,0.88,0.405);
+    addWheel(1.72,-0.76,0.288,true);addWheel(1.72,0.76,0.288,true);
+    addWheel(-1.52,-0.735,0.380);addWheel(-1.52,0.735,0.380);
     g.userData.wheels=wheelSpins;g.userData.steerW=wheelSteers;
+
+    mergeByMaterial(g);mergeByMaterial(fw);mergeByMaterial(rw);mergeByMaterial(haloGrp);
+    g.userData.haloPost=haloGrp.children[0];
     add(decals);
-    g.traverse(function(o){if(o.isMesh){o.castShadow=!o.userData.isDecal;o.receiveShadow=!o.userData.isDecal;}});
+    g.traverse(function(o){if(o.isMesh){var sh=!o.userData.isDecal&&o.material!==mTail&&o.material!==mTail2;o.castShadow=sh;o.receiveShadow=sh;}});
     return g;
   }
 
@@ -1076,7 +1127,7 @@ window.F1FX=(function(){
 
   var PI=Math.PI;
   // True Red Bull palette: near-black race navy base, red + yellow accents.
-  var FX=window.F1FX,BODY=0x0A1530,ACCENT=0xD7202E,YEL=0xFBC900;
+  var FX=window.F1FX,BODY=0x19213F,ACCENT=0xD40F2B,YEL=0xFFC906;
   // Studio hero render shares the exact in-game chassis (F1FX.buildChassis) at full
   // detail; passing no envMap means it reflects scene.environment. buildChassis already
   // runs the cast/receive-shadow traverse, so we don't repeat it here.
@@ -1145,13 +1196,13 @@ var GRIP_LIMIT=4.0,GRIP_SCRUB=3.2;
 var RIDE_H=0.59,LAPS=5;
 var AI_NUMS=[22,16,44,63,12,4,81,14,18,10,7,23,55,30,6,27,5,31,87];
 var AI_COLORS=[
-  0x0A1530,0xCC0000,0xCC0000,0xC0C0C0,0xC0C0C0,
+  0x19213F,0xCC0000,0xCC0000,0xC0C0C0,0xC0C0C0,
   0xFF5500,0xFF5500,0x1B5E38,0x1B5E38,0x0090FF,
   0x0090FF,0x005AFF,0x005AFF,0x1934DB,0x1934DB,
   0x52E252,0x52E252,0xDDDDDD,0xDDDDDD
 ];
 var AI_ACCENTS=[
-  0xD7202E,0xFFD700,0xFFD700,0x00D2BE,0x00D2BE,
+  0xD40F2B,0xFFD700,0xFFD700,0x00D2BE,0x00D2BE,
   0x0D1F8C,0x0D1F8C,0xC5A028,0xC5A028,0xFF87BC,
   0xFF87BC,0xE8002D,0xE8002D,0xCC1E1E,0xCC1E1E,
   0xEEEEEE,0xEEEEEE,0xCC1E1E,0xCC1E1E
@@ -1232,11 +1283,11 @@ function closestWP(x,z,hint){
   return best;
 }
 
-var PIT_Z=58,PIT_W=9,PIT_X0=-250,PIT_X1=70,GARAGE_Z=74,PIT_LIMIT=8.3,PIT_STOP_DUR=2.7;
+var PIT_Z=58,PIT_W=9,PIT_X0=-250,PIT_X1=70,GARAGE_Z=74,PIT_LIMIT=12,PIT_STOP_DUR=2.7;
 var REPAIR_TIME=2.2;
 var PIT_BOX_Z=64,CREW_STOW_Z=72;var PIT_BOX_OFF=PIT_BOX_Z-PIT_Z;
 var PIT_TEAMS=[
-  {id:'RBR',col:0x1A3E82,acc:0xCC1E1E,num:1},
+  {id:'RBR',col:0x19213F,acc:0xD40F2B,num:1},
   {id:'FER',col:0xCC0000,acc:0xFFD700,num:16},
   {id:'MER',col:0xC0C0C0,acc:0x00D2BE,num:63},
   {id:'MCL',col:0xFF5500,acc:0x0D1F8C,num:4},
@@ -1297,29 +1348,65 @@ function inPit(c){return c.pitState&&c.pitState!=='NONE';}
 function boxXOf(c){var i=TEAM_IDX[c.team];return i==null?BOX_X[0]:BOX_X[i];}
 function boxSOf(c){var i=TEAM_IDX[c.team];return i==null?BOX_S[0]:BOX_S[i];}
 
+// Box approach/exit: a cubic S-curve between the fast lane and the team's box, both ends
+// tangent to +X, so cars turn in, brake onto their marks and pull back out like the real thing.
+var PIT_IN_D=13,PIT_BRAKE=22,PIT_QUEUE_BRAKE=8;
+function boxBusy(c){var bx=boxXOf(c);return [P].concat(AI).some(function(o){
+  return o!==c&&boxXOf(o)===bx&&(o.pitState==='ENTER'||o.pitState==='BOX'||o.pitState==='LEAVE');});}
+// Safe release: a moving car in the fast lane about to pass the box exit.
+function laneBusy(c){var bx=boxXOf(c);return [P].concat(AI).some(function(o){
+  return o!==c&&(o.pitState==='LANE'||o.pitState==='EXIT')&&o.speed>0.5&&o.x>bx-36&&o.x<bx+PIT_IN_D+2;});}
+function boxCurve(c,leaving){var bx=boxXOf(c),d=PIT_IN_D;
+  if(leaving){var lz=pitZAtX(bx+d);return [bx,PIT_BOX_Z,bx+d*0.45,PIT_BOX_Z,bx+d*0.55,lz,bx+d,lz];}
+  var sx=c.x,sz=c.z,L=bx-sx;return [sx,sz,sx+L*0.45,sz,sx+L*0.55,PIT_BOX_Z,bx,PIT_BOX_Z];}
+function curveLen(q){var L=0,pp=bezAt(q,0);for(var i=1;i<=40;i++){var np=bezAt(q,i/40);L+=Math.hypot(np.x-pp.x,np.z-pp.z);pp=np;}return L;}
+function bezAt(q,t){var u=1-t,a=u*u*u,b=3*u*u*t,cc=3*u*t*t,d=t*t*t;
+  var dx=3*u*u*(q[2]-q[0])+6*u*t*(q[4]-q[2])+3*t*t*(q[6]-q[4]),dz=3*u*u*(q[3]-q[1])+6*u*t*(q[5]-q[3])+3*t*t*(q[7]-q[5]);
+  return {x:a*q[0]+b*q[2]+cc*q[4]+d*q[6],z:a*q[1]+b*q[3]+cc*q[5]+d*q[7],heading:Math.atan2(dx,dz)};}
+// Pit-lane z of the path at a given x (the path is monotonic in x).
+function pitZAtX(x){return pitPointAt(pitSFromX(x)).z;}
+function carGrp(c){return c===P?playerGrp:aiGrps[c._idx];}
+// Wheel change: all four corners come off outward, the new set goes on, the tyre colour flips
+// while the wheels are off the car.
+function pitWheels(c,tt){
+  var g=carGrp(c),ud=g&&g.userData;if(!ud||!ud.wheels)return;
+  function sm(a,b){var t=Math.max(0,Math.min(1,(tt-a)/(b-a)));return t*t*(3-2*t);}
+  var out=sm(0.55,0.80)*(1-sm(1.30,1.58));
+  for(var i=0;i<ud.wheels.length;i++)ud.wheels[i].position.y=(i%2===0?-1:1)*0.62*out;
+  if(out>0.98&&!c._tyreOn){c._tyreOn=true;
+    var nc=c===P?(P._pitCompound==null?P.compound:P._pitCompound):(c._nextCompound==null?c.compound:c._nextCompound);
+    if(ud.setTyre)ud.setTyre(COMPOUNDS[nc].col);}
+}
+
 function pitMove(c,dt,isPlayer){
   c.pitLift=c.pitLift||0;
   if(c.pitState==='LANE'||c.pitState==='EXIT'){
-    var lim=PIT_LIMIT,bx=boxXOf(c),boxS=boxSOf(c);
-    if(c.pitState==='LANE'){
-      var dToBox=bx-c.x;
-      if(dToBox<20) lim=Math.min(lim,Math.max(1.2,dToBox*0.85));
-      if(isPlayer&&c.brk) lim*=0.4;
-    } else if(c.x>=PIT_X1){
-      lim=MAX_SPD;
+    var lim=PIT_LIMIT,bx=boxXOf(c);
+    if(c.pitState==='LANE'&&c.x<PIT_X0){
+      // Entry road: brake progressively so the car crosses the limit line at exactly the limit.
+      var vline=Math.sqrt(lim*lim+2*PIT_BRAKE*Math.max(0,PIT_X0-c.x));
+      c.speed=Math.min(c.speed,Math.max(vline,c.speed-PIT_BRAKE*dt));
+    } else if(c.pitState==='EXIT'&&c.x>=PIT_X1){
+      c.speed=Math.min(MAX_SPD,c.speed+dt*9);
+    } else {
+      c.speed+=(lim-c.speed)*Math.min(dt*3,1);
     }
-    var sRate=(c.pitState==='LANE'&&(bx-c.x)>=20&&c.speed>lim)?1.6:3;
-    c.speed+=(lim-c.speed)*Math.min(dt*sRate,1);if(c.speed<0)c.speed=0;
+    // Double stack: while the team-mate is in the box, queue just short of it.
+    var held=c.pitState==='LANE'&&boxBusy(c);
+    if(held){
+      c.speed=Math.min(c.speed,Math.sqrt(2*PIT_QUEUE_BRAKE*Math.max(0,bx-PIT_IN_D-1-c.x)));
+      if(isPlayer&&!c._stackMsg){c._stackMsg=true;radio('Double stack — hold in the lane, crew is on the other car.',false);}
+    }
+    if(c.speed<0)c.speed=0;
     c.pitS+=(c.speed*dt)/PIT_LEN;
     var pp=pitPointAt(c.pitS);
-    var perr=Math.max(0,1-dt*3);
+    var perr=Math.max(0,1-dt*2.2);
     c._pitErrZ=(c._pitErrZ||0)*perr;c._pitErrH=(c._pitErrH||0)*perr;
     c.x=pp.x;c.z=pp.z+c._pitErrZ;c.y=0;c.heading=pp.heading+c._pitErrH;
     c.tIdx=closestWP(c.x,35,c.tIdx);
-    if(c.pitState==='LANE'&&c.pitS>=boxS){
-      var bp=pitPointAt(boxS);c._laneX=bp.x;c._boxHead=c.heading;
-      c.pitState='ENTER';c._boxT=0;
-      if(isPlayer) radio('Box, box — peel into the box, crew is ready.',false);
+    if(c.pitState==='LANE'&&!held&&c.x>=bx-PIT_IN_D){
+      c.pitState='ENTER';c._stackMsg=false;c._bd=0;c._v0=Math.max(c.speed,4);c._tyreOn=false;c._bq=boxCurve(c,false);c._bL=curveLen(c._bq);
+      if(isPlayer) radio('Box, box — on your marks, crew is out.',false);
     }
     if(c.pitState==='EXIT'&&c.pitS>=0.999){
       c.pitState='NONE';c.pitLift=0;
@@ -1329,70 +1416,104 @@ function pitMove(c,dt,isPlayer){
       else {c._latTarget=-(TW*0.44);c._baseLat=c._initLat;c._ovTimer=0;c._inStart=false;}
     }
   } else if(c.pitState==='ENTER'||c.pitState==='LEAVE'){
-    c._boxT=Math.min(1,(c._boxT||0)+dt/0.7);
-    var e=c._boxT*c._boxT*(3-2*c._boxT),bx2=boxXOf(c);
-    var fromX,toX,fromZ,toZ;
-    if(c.pitState==='ENTER'){fromX=c._laneX;toX=bx2;fromZ=PIT_Z;toZ=PIT_BOX_Z;}
-    else {fromX=bx2;toX=c._laneX;fromZ=PIT_BOX_Z;toZ=PIT_Z;}
-    c.x=fromX+(toX-fromX)*e;c.z=fromZ+(toZ-fromZ)*e;c.y=0;c.heading=c._boxHead;
-    c.speed=0;c.tIdx=closestWP(c.x,35,c.tIdx);
-    if(c._boxT>=1){
-      if(c.pitState==='ENTER'){c.pitState='BOX';c.pitTimer=0;c._dmgAtBox=c.damage;}
-      else {c.pitState='EXIT';c.pitS=boxSOf(c);c.speed=PIT_LIMIT;}
+    // ENTER: constant deceleration from lane speed to a stop on the marks; LEAVE: constant
+    // acceleration from rest back up to the limiter. Distance is mapped onto the curve.
+    var f=Math.min(1,c._bd/c._bL),v;
+    if(c.pitState==='ENTER') v=Math.max(0.9,c._v0*Math.sqrt(Math.max(0,1-f)));
+    else v=Math.max(1.2,PIT_LIMIT*Math.sqrt(f));
+    c._bd+=v*dt;c.speed=v;
+    var q=bezAt(c._bq,Math.min(1,c._bd/c._bL));
+    c.x=q.x;c.z=q.z;c.y=0;c.heading=q.heading;c.tIdx=closestWP(c.x,35,c.tIdx);
+    if(c._bd>=c._bL){
+      if(c.pitState==='ENTER'){c.pitState='BOX';c.pitTimer=0;c.speed=0;c._dmgAtBox=c.damage;}
+      else {c.pitState='EXIT';c.pitS=pitSFromX(boxXOf(c)+PIT_IN_D);}
     }
   } else if(c.pitState==='BOX'){
     c.speed=0;c.pitTimer=(c.pitTimer||0)+dt;
-    if(c.pitTimer>=PIT_STOP_DUR+(c._dmgAtBox||0)*REPAIR_TIME){
+    pitWheels(c,c.pitTimer);
+    var due=PIT_STOP_DUR+(c._dmgAtBox||0)*REPAIR_TIME;
+    c._relGo=c.pitTimer>=due-0.4&&!laneBusy(c);
+    if(c.pitTimer>=due&&c._relGo){
+      pitWheels(c,99);
       if(isPlayer){P.compound=(P._pitCompound==null?P.compound:P._pitCompound);P._pitCompound=null;P.tireWear=1;P.tireTempF=0.45;P.tireTempR=0.45;P._boxWarned=false;
         if(playerGrp&&playerGrp.userData.setTyre)playerGrp.userData.setTyre(COMPOUNDS[P.compound].col);
-        if((c._dmgAtBox||0)>0.15) radio('New front wing on, damage fixed — back to full pace.',false);}
+        radio('Stationary '+c.pitTimer.toFixed(1)+'s'+((c._dmgAtBox||0)>0.15?', new front wing on':'')+' — go, go, go!',true);}
       else {c.compound=(c._nextCompound==null?c.compound:c._nextCompound);c._nextCompound=null;c._deg=0;
         var _ag=aiGrps[c._idx];if(_ag&&_ag.userData.setTyre)_ag.userData.setTyre(COMPOUNDS[c.compound].col);}
       c.damage=0;c.dmgFront=0;c.dmgRear=0;c._dmgAtBox=0;
-      c.pitsDone=(c.pitsDone||0)+1;c.pitState='LEAVE';c._boxT=0;
+      c.pitsDone=(c.pitsDone||0)+1;c.pitState='LEAVE';c._bd=0;c._bq=boxCurve(c,true);c._bL=curveLen(c._bq);
     }
   }
 }
 
-function buildPitCrew(col,bx){
-  var rec={grp:new THREE.Group(),guns:[],crouchers:[],jacks:[],lolly:null,_busy:false,_emerge:0};
+// Pit crew: 2 jack men, 4 wheel-gun men (+4 tyre carriers), a release-light controller and a
+// box-light rig ahead of the car. Fire suits in team colour with an accent band, full-face
+// helmets with dark visors, gloved hands; gunners carry hosed wheel guns.
+function buildPitCrew(col,bx,acc){
+  var rec={grp:new THREE.Group(),guns:[],crouchers:[],jacks:[],lolly:null,rel:null,_busy:false,_emerge:0};
   rec.grp.position.set(bx,0,CREW_STOW_Z);
-  var mSuit=new THREE.MeshStandardMaterial({color:col,roughness:0.62,metalness:0.06});
-  var mDark=new THREE.MeshStandardMaterial({color:0x14171c,roughness:0.85});
-  var mSkin=new THREE.MeshStandardMaterial({color:0xd9b18c,roughness:0.85});
-  var mGun=new THREE.MeshStandardMaterial({color:0xffd000,emissive:0x231a00,roughness:0.5,metalness:0.4});
+  var mSuit=new THREE.MeshStandardMaterial({color:col,roughness:0.75,metalness:0.0});
+  var mAcc=new THREE.MeshStandardMaterial({color:acc==null?0xffffff:acc,roughness:0.7});
+  var mDark=new THREE.MeshStandardMaterial({color:0x121418,roughness:0.85});
+  var mHelm=new THREE.MeshPhysicalMaterial({color:col,roughness:0.25,clearcoat:1.0,clearcoatRoughness:0.08});
+  var mVisor=new THREE.MeshPhysicalMaterial({color:0x08090c,roughness:0.05,metalness:0.6,clearcoat:1.0});
+  var mGun=new THREE.MeshStandardMaterial({color:0x2a2c31,roughness:0.35,metalness:0.8});
+  var mSock=new THREE.MeshStandardMaterial({color:0xc9ccd2,roughness:0.25,metalness:1.0});
+  var mHose=new THREE.MeshStandardMaterial({color:0x0c0d10,roughness:0.6});
   function fig(lx,lz,withGun){
-    var G=new THREE.Group();
-    function part(geo,mat,x,y,z,rx){var m=new THREE.Mesh(geo,mat);m.position.set(x,y,z);if(rx)m.rotation.x=rx;m.castShadow=true;G.add(m);return m;}
-    part(new THREE.CylinderGeometry(0.21,0.16,0.6,8),mSuit,0,1.16,0);
-    part(new THREE.BoxGeometry(0.32,0.32,0.22),mDark,0,0.8,0);
-    part(new THREE.CylinderGeometry(0.07,0.07,0.52,6),mDark,-0.1,0.5,0);
-    part(new THREE.CylinderGeometry(0.07,0.07,0.52,6),mDark,0.1,0.5,0);
-    part(new THREE.SphereGeometry(0.14,10,8),mSkin,0,1.58,0);
-    var hel=part(new THREE.SphereGeometry(0.17,12,9),mSuit,0,1.6,0.01);hel.scale.set(1,0.82,1.05);
-    part(new THREE.CylinderGeometry(0.06,0.06,0.5,6),mSuit,-0.25,1.12,0.18,0.7);
-    part(new THREE.CylinderGeometry(0.06,0.06,0.5,6),mSuit,0.25,1.12,0.18,0.7);
+    var G=new THREE.Group(),body=new THREE.Group();G.add(body);
+    function part(geo,mat,x,y,z,rx,rz){var m=new THREE.Mesh(geo,mat);m.position.set(x,y,z);m.rotation.set(rx||0,0,rz||0);m.castShadow=true;body.add(m);return m;}
+    [-1,1].forEach(function(s){
+      part(new THREE.CylinderGeometry(0.085,0.075,0.80,10),mSuit,s*0.11,0.42,0);
+      part(new THREE.BoxGeometry(0.13,0.09,0.28),mDark,s*0.11,0.045,0.05);
+      // arms reach forward-down toward the car, gloves at the ends
+      part(new THREE.CylinderGeometry(0.062,0.056,0.34,8),mSuit,s*0.24,1.24,0.12,1.0,s*0.15);
+      part(new THREE.CylinderGeometry(0.056,0.05,0.32,8),mSuit,s*0.22,1.06,0.36,1.45,0);
+      part(new THREE.SphereGeometry(0.058,8,6),mDark,s*0.21,0.99,0.52);
+    });
+    part(new THREE.BoxGeometry(0.36,0.22,0.24),mSuit,0,0.88,0);
+    part(new THREE.CylinderGeometry(0.215,0.18,0.62,14),mSuit,0,1.16,0);
+    part(new THREE.CylinderGeometry(0.218,0.205,0.09,14),mAcc,0,1.26,0);
+    part(new THREE.CylinderGeometry(0.06,0.07,0.1,8),mDark,0,1.50,0);
+    var hel=part(new THREE.SphereGeometry(0.155,16,12),mHelm,0,1.66,0.0);hel.scale.set(0.95,1.0,1.08);
+    var vis=new THREE.Mesh(new THREE.SphereGeometry(0.158,16,8,-0.9,1.8,1.05,0.62),mVisor);vis.position.set(0,1.66,0.008);vis.scale.set(0.97,1.0,1.1);body.add(vis);
     if(withGun){
-      var gun=new THREE.Mesh(new THREE.CylinderGeometry(0.07,0.07,0.5,8),mGun);
-      gun.rotation.x=Math.PI/2;gun.position.set(0,0.95,0.42);G.add(gun);rec.guns.push(gun);
+      var gun=new THREE.Group();
+      var gb=new THREE.Mesh(new THREE.CylinderGeometry(0.075,0.075,0.34,12),mGun);gb.rotation.x=Math.PI/2;gun.add(gb);
+      var sk=new THREE.Mesh(new THREE.CylinderGeometry(0.05,0.05,0.12,6),mSock);sk.rotation.x=Math.PI/2;sk.position.z=0.22;gun.add(sk);
+      var hd=new THREE.Mesh(new THREE.BoxGeometry(0.05,0.16,0.06),mGun);hd.position.set(0,-0.1,-0.06);gun.add(hd);
+      gun.position.set(0,0.98,0.62);body.add(gun);rec.guns.push(sk);
+      var hose=new THREE.CatmullRomCurve3([new THREE.Vector3(0,0.95,0.45),new THREE.Vector3(0.1,0.5,0.1),new THREE.Vector3(0.15,0.04,-0.4),new THREE.Vector3(0.2,0.03,-1.4)]);
+      body.add(new THREE.Mesh(new THREE.TubeGeometry(hose,16,0.025,6,false),mHose));
     }
     G.position.set(lx,0,lz);G.rotation.y=Math.atan2(-lx,-lz);
-    G.userData.baseY=0;rec.grp.add(G);return G;
+    G.userData.baseY=0;G.userData.bz=lz;rec.grp.add(G);return G;
   }
-  rec.crouchers.push(fig(1.7,-1.8,true),fig(1.7,1.8,true),fig(-1.5,-1.8,true),fig(-1.5,1.8,true));
-  fig(2.5,2.7,false);fig(-2.3,2.7,false);
-  rec.jacks.push(fig(3.5,0,false),fig(-3.7,0,false));
-  var lo=new THREE.Group();
-  var pole=new THREE.Mesh(new THREE.CylinderGeometry(0.04,0.04,2.4,6),mDark);pole.position.y=1.2;lo.add(pole);
-  var board=new THREE.Mesh(new THREE.CylinderGeometry(0.34,0.34,0.06,18),new THREE.MeshStandardMaterial({color:col,emissive:col,emissiveIntensity:0.5,roughness:0.5}));
-  board.rotation.x=Math.PI/2;board.position.set(0,2.4,-0.5);lo.add(board);
-  lo.position.set(4.4,0,0);rec.grp.add(lo);rec.lolly=lo;
+  // gunners kneel at each corner; tyre carriers stand just behind them
+  rec.crouchers.push(fig(1.72,-1.75,true),fig(1.72,1.75,true),fig(-1.52,-1.75,true),fig(-1.52,1.75,true));
+  fig(2.5,2.75,false);fig(-2.3,2.75,false);fig(2.5,-2.75,false);fig(-2.3,-2.75,false);
+  rec.jacks.push(fig(3.6,0,false),fig(-3.8,0,false));
+  // release-light rig just ahead of the box on the garage side: red while working, green to go
+  var rig=new THREE.Group();
+  rig.add(new THREE.Mesh(new THREE.CylinderGeometry(0.05,0.06,2.4,8),mDark));rig.children[0].position.y=1.2;
+  var head=new THREE.Mesh(new THREE.BoxGeometry(0.16,0.5,0.5),mDark);head.position.set(0,2.45,0);rig.add(head);
+  rec.rel=new THREE.MeshStandardMaterial({color:0x220000,emissive:0xff1a1a,emissiveIntensity:2.2});
+  var lamp=new THREE.Mesh(new THREE.CircleGeometry(0.16,20),rec.rel);lamp.position.set(-0.085,2.45,0);lamp.rotation.y=-Math.PI/2;rig.add(lamp);
+  rig.position.set(5.0,0,2.4);rec.grp.add(rig);
   return rec;
 }
 
 function buildGarage(cfg,bx,m){
   function pm(geo,mat,x,y,z){var me=new THREE.Mesh(geo,mat);me.position.set(x,y,z);me.castShadow=true;me.receiveShadow=true;scene.add(me);return me;}
   var W=28,D=13,H=7,gz=GARAGE_Z;
+  var floor=new THREE.Mesh(new THREE.PlaneGeometry(W-0.6,D),new THREE.MeshStandardMaterial({color:0x9aa0a8,emissive:0x3c4048,roughness:0.3,metalness:0.1}));
+  floor.rotation.x=-Math.PI/2;floor.position.set(bx,0.05,gz);floor.receiveShadow=true;scene.add(floor);
+  var wallP=new THREE.Mesh(new THREE.PlaneGeometry(W-1,H-1.2),new THREE.MeshStandardMaterial({color:cfg.col,emissive:cfg.col,emissiveIntensity:0.18,roughness:0.6}));
+  wallP.position.set(bx,(H-1.2)/2+0.3,gz+D/2-0.3);wallP.rotation.y=Math.PI;scene.add(wallP);
+  var lp=new THREE.MeshStandardMaterial({color:0xffffff,emissive:0xf4f7ff,emissiveIntensity:1.6});
+  for(var li=0;li<3;li++){var pnl=new THREE.Mesh(new THREE.PlaneGeometry(W-6,0.9),lp);pnl.rotation.x=Math.PI/2;pnl.position.set(bx,H-0.02,gz-D/2+2.5+li*4);scene.add(pnl);}
+  var boxPaint=new THREE.Mesh(new THREE.PlaneGeometry(6.8,4.8),new THREE.MeshStandardMaterial({color:cfg.col,roughness:0.7,transparent:true,opacity:0.55,depthWrite:false}));
+  boxPaint.rotation.x=-Math.PI/2;boxPaint.position.set(bx,0.062,PIT_BOX_Z);scene.add(boxPaint);
   pm(new THREE.BoxGeometry(W,H,0.5),m.conc,bx,H/2,gz+D/2);
   pm(new THREE.BoxGeometry(0.5,H,D),m.conc,bx-W/2,H/2,gz);
   pm(new THREE.BoxGeometry(0.5,H,D),m.conc,bx+W/2,H/2,gz);
@@ -1496,21 +1617,22 @@ function buildPitWallStand(cfg,bx){
   });
 }
 
-function animateStop(cr,tt){
+function animateStop(cr,tt,go){
   var working=tt>=0.45&&tt<PIT_STOP_DUR-0.35;
   var jacked=tt>=0.35&&tt<PIT_STOP_DUR-0.3;
   var k;
+  // Wheel crews wait a step back from the box while the car arrives, then dive in.
   for(k=0;k<cr.crouchers.length;k++){
-    var fg=cr.crouchers[k],ty=working?-0.22:0;
-    fg.position.y+=(ty-fg.position.y)*0.3;
+    var fg=cr.crouchers[k],ty=working?-0.22:0,bz=fg.userData.bz,tz=tt>=0?bz:bz*1.75;
+    fg.position.y+=(ty-fg.position.y)*0.3;fg.position.z+=(tz-fg.position.z)*0.25;
   }
   for(k=0;k<cr.guns.length;k++) if(working) cr.guns[k].rotation.y+=0.6;
   for(k=0;k<cr.jacks.length;k++){var jr=jacked?0.5:0;cr.jacks[k].rotation.x+=(jr-cr.jacks[k].rotation.x)*0.3;}
-  if(cr.lolly){var up=(tt<0||tt>=PIT_STOP_DUR-0.45)?-1.2:0;cr.lolly.rotation.x+=(up-cr.lolly.rotation.x)*0.25;}
+  if(cr.rel) cr.rel.emissive.setRGB(go?0.05:1.0,go?1.0:0.06,go?0.25:0.06);
 }
 function idleCrew(cr,clock){
   for(var i=0;i<cr.crouchers.length;i++) cr.crouchers[i].position.y=Math.sin(clock*1.6+i*1.3)*0.03;
-  if(cr.lolly) cr.lolly.rotation.x+=(-1.2-cr.lolly.rotation.x)*0.1;
+  if(cr.rel) cr.rel.emissive.setRGB(1.0,0.06,0.06);
   for(var j=0;j<cr.jacks.length;j++) cr.jacks[j].rotation.x+=(0-cr.jacks[j].rotation.x)*0.1;
 }
 function updatePits(dt){
@@ -1526,7 +1648,7 @@ function updatePits(dt){
     if(!ready)continue;
     cr._busy=true;
     if(c.pitState==='BOX'){
-      animateStop(cr,c.pitTimer);
+      animateStop(cr,c.pitTimer,c._relGo);
       c.pitLift=(c.pitTimer>0.45&&c.pitTimer<PIT_STOP_DUR-0.35)?0.26:0;
       if(c===P&&c.pitTimer>0.5&&c.pitTimer<2.0){c._gunT=(c._gunT||0)-dt;if(c._gunT<=0){_fireWheelGun();c._gunT=0.13;}}
     } else {animateStop(cr,-1);c.pitLift=0;}
@@ -1568,7 +1690,7 @@ scene.background=null;
 // hues reused across the whole world (signs, stands, garages) so the city reads as one place.
 var NEON_RED=0xFF3B4E, NEON_AMBER=0xFFB347, NEON_CYAN=0x22D3EE, NEON_MAG=0xE94FD8;
 var WARM_SIGN=0xFFE2B0, TOKYO_VIOLET=0x8B7BFF;
-var CITY_FOG=0x141A33, CITY_GROUND=0x0a0c14;
+var CITY_FOG=0x252B44, CITY_GROUND=0x0a0c14;
 var NEON_CYCLE=[NEON_CYAN,WARM_SIGN,NEON_MAG,NEON_AMBER,NEON_RED];
 scene.fog=new THREE.FogExp2(CITY_FOG,0.0017);
 var gameCam=new THREE.PerspectiveCamera(72,1,0.1,2000);
@@ -1596,9 +1718,11 @@ function resizeCam(){
 }
 window.addEventListener('resize',resizeCam);resizeCam();
 
-scene.add(new THREE.AmbientLight(0x16203a,0.30));
-scene.add(new THREE.HemisphereLight(0x2a3658,0x0c0a14,0.42));
-var sun=new THREE.DirectionalLight(0xbfd0ff,0.34);
+// Night street circuit: a strong neutral-white key stands in for the trackside floodlight
+// banks (it carries the shadows), with a cool sky / dark-asphalt bounce underneath.
+scene.add(new THREE.AmbientLight(0x8d97ad,0.30));
+scene.add(new THREE.HemisphereLight(0xb9c3d8,0x2a2622,0.55));
+var sun=new THREE.DirectionalLight(0xf3efe6,1.35);
 sun.position.set(180,320,80);sun.castShadow=true;
 sun.shadow.mapSize.width=sun.shadow.mapSize.height=2048;
 sun.shadow.camera.near=1;sun.shadow.camera.far=1200;
@@ -1607,7 +1731,7 @@ sun.shadow.camera.top=600;sun.shadow.camera.bottom=-600;
 sun.shadow.bias=-0.0004;sun.shadow.normalBias=0.03;
 sun.shadow.radius=2.5;
 scene.add(sun);
-var fill=new THREE.DirectionalLight(0xFFB36B,0.18);
+var fill=new THREE.DirectionalLight(0xFFC890,0.35);
 fill.position.set(-120,60,-80);scene.add(fill);
 
 var clouds=[],standAnchors=[],crowdMats=[],crowdFolk=[];
@@ -1661,10 +1785,10 @@ function buildWorld(){
       var lo=1-Math.min(1,Math.max(0,sh));
       // Tokyo night: near-black overhead bleeding into a blue-violet city-glow haze at the
       // horizon (light pollution). lo=1 at the horizon, 0 at the zenith.
-      sc.push(0.010+0.045*lo, 0.012+0.060*lo, 0.028+0.155*lo);
+      sc.push(0.002+0.017*lo*lo, 0.003+0.022*lo*lo, 0.008+0.050*lo*lo);
     }
     sgeo.setAttribute('color',new THREE.Float32BufferAttribute(sc,3));
-    scene.add(new THREE.Mesh(sgeo,new THREE.MeshBasicMaterial({vertexColors:true,side:THREE.BackSide})));
+    scene.add(new THREE.Mesh(sgeo,new THREE.MeshBasicMaterial({vertexColors:true,side:THREE.BackSide,fog:false})));
     var moon=new THREE.Mesh(new THREE.SphereGeometry(34,20,14),new THREE.MeshBasicMaterial({color:0xF2ECD8}));
     moon.position.set(1380,640,420);scene.add(moon);
     var moonGlow=new THREE.Mesh(new THREE.SphereGeometry(110,16,10),new THREE.MeshBasicMaterial({color:0xAFC4FF,transparent:true,opacity:0.10}));
@@ -1987,16 +2111,25 @@ function buildWorld(){
     }
   })();
 
-  var kPos=[],kIdx=[],kCol=[];
+  // Kerbs: crisp red/white stripes (one red + one white block per waypoint, ~1.2 m each) where
+  // the track actually turns; on straights the strip fades to the dark painted concrete edge
+  // street circuits have. Curvature = heading change across +-4 waypoints.
+  var kPos=[],kIdx=[],kCol=[],kUv=[];
+  var kcv=document.createElement('canvas');kcv.width=64;kcv.height=16;var kg=kcv.getContext('2d');
+  kg.fillStyle='#e9e9ea';kg.fillRect(0,0,64,16);kg.fillStyle='#c8141e';kg.fillRect(0,0,32,16);
+  kg.fillStyle='rgba(0,0,0,0.18)';kg.fillRect(0,0,64,2);kg.fillRect(0,14,64,2);
+  var kTex=new THREE.CanvasTexture(kcv);kTex.encoding=THREE.sRGBEncoding;kTex.wrapS=THREE.RepeatWrapping;kTex.anisotropy=renderer.capabilities.getMaxAnisotropy();
+  var kCurv=[];
+  for(i=0;i<N;i++){var da=wpDir((i+4)%N),db=wpDir((i-4+N)%N);kCurv.push(1-(da.x*db.x+da.z*db.z));}
   for(i=0;i<N;i++){
     wp=waypoints[i];p=wpPerp(i);hw=TW*0.5;
     kPos.push(wp.x+p.x*(hw+CURB),wp.y+0.07,wp.z+p.z*(hw+CURB),
-              wp.x+p.x*hw,        wp.y+0.07,wp.z+p.z*hw,
-              wp.x-p.x*hw,        wp.y+0.07,wp.z-p.z*hw,
+              wp.x+p.x*hw,        wp.y+0.075,wp.z+p.z*hw,
+              wp.x-p.x*hw,        wp.y+0.075,wp.z-p.z*hw,
               wp.x-p.x*(hw+CURB), wp.y+0.07,wp.z-p.z*(hw+CURB));
-    var isRed=Math.floor(i/3)%2===0;
-    var kr=isRed?0.80:0.94,kg=isRed?0.13:0.94,kb=isRed?0.00:0.94;
-    for(var vi=0;vi<4;vi++) kCol.push(kr,kg,kb);
+    var cmax=0;for(var kk=-6;kk<=6;kk++)cmax=Math.max(cmax,kCurv[(i+kk+N)%N]);
+    var kt=Math.max(0,Math.min(1,(cmax-0.004)/0.010)),kc=0.075+0.925*kt,kcb=0.08+0.92*kt;
+    for(var vi=0;vi<4;vi++){kCol.push(kc,kc,kcb);kUv.push(i,vi<2?(vi===0?1:0):(vi===2?0:1));}
     if(i<N-1){
       b=i*4;
       kIdx.push(b,b+1,b+4,b+4,b+1,b+5,b+2,b+3,b+6,b+6,b+3,b+7);
@@ -2005,8 +2138,10 @@ function buildWorld(){
   var kGeo=new THREE.BufferGeometry();
   kGeo.setAttribute('position',new THREE.Float32BufferAttribute(kPos,3));
   kGeo.setAttribute('color',new THREE.Float32BufferAttribute(kCol,3));
+  kGeo.setAttribute('uv',new THREE.Float32BufferAttribute(kUv,2));
   kGeo.setIndex(kIdx);kGeo.computeVertexNormals();
-  scene.add(new THREE.Mesh(kGeo,new THREE.MeshStandardMaterial({vertexColors:true,emissive:0x2a2a2a,emissiveIntensity:0.25,roughness:0.8})));
+  var kerbMesh=new THREE.Mesh(kGeo,new THREE.MeshStandardMaterial({map:kTex,vertexColors:true,roughness:0.7,metalness:0.0}));
+  kerbMesh.receiveShadow=true;kerbMesh.userData.cm=1;kerbMesh.material.userData.cm=1;scene.add(kerbMesh);
 
   // True when a barrier point sits in the pit entry/exit corridor: the wall quads there are
   // skipped so the pit splines pass through open gaps instead of through the wall. The lane
@@ -2021,49 +2156,44 @@ function buildWorld(){
     return false;
   }
 
-  var baPos=[],baIdx=[];
+  // Street-circuit barriers: ~1.2 m concrete wall wrapped in sponsor boards, topped by a
+  // see-through debris fence (chain-link panels on posts with a top rail). The fence uses a
+  // mipmapped alpha mesh so it greys into a light haze at distance like the real thing.
+  var WALL_H=1.15,FENCE_H=BH+0.9;
+  var boardCv=document.createElement('canvas');boardCv.width=2048;boardCv.height=128;var bgc=boardCv.getContext('2d');
+  var BOARDS=[['#0b2d6b','#ffffff','ARAMCO'],['#ffcc00','#d40511','DHL'],['#111111','#ffd400','PIRELLI'],['#006039','#ffffff','ROLEX'],
+              ['#e10600','#ffffff','FORMULA 1'],['#232f3e','#ff9900','AWS'],['#003a70','#ffffff','MSC'],['#0a0a0c','#ffffff','HEINEKEN 0.0']];
+  BOARDS.forEach(function(bd,k){var x0=k*256;bgc.fillStyle=bd[0];bgc.fillRect(x0,0,256,128);
+    bgc.fillStyle='rgba(255,255,255,0.10)';bgc.fillRect(x0,0,256,6);bgc.fillStyle='rgba(0,0,0,0.35)';bgc.fillRect(x0+254,0,2,128);
+    bgc.fillStyle=bd[1];bgc.font='900 56px Arial,Helvetica,sans-serif';bgc.textAlign='center';bgc.textBaseline='middle';
+    var tw=bgc.measureText(bd[2]).width,fs=Math.min(1,212/tw);bgc.save();bgc.translate(x0+128,68);bgc.scale(fs,1);bgc.fillText(bd[2],0,0);bgc.restore();});
+  var boardTex=new THREE.CanvasTexture(boardCv);boardTex.encoding=THREE.sRGBEncoding;boardTex.wrapS=THREE.RepeatWrapping;boardTex.anisotropy=renderer.capabilities.getMaxAnisotropy();
+  var fenceCv=document.createElement('canvas');fenceCv.width=fenceCv.height=64;var fgc=fenceCv.getContext('2d');
+  fgc.strokeStyle='rgba(185,190,198,0.85)';fgc.lineWidth=2;
+  for(var fd=-64;fd<=64;fd+=16){fgc.beginPath();fgc.moveTo(fd,0);fgc.lineTo(fd+64,64);fgc.stroke();fgc.beginPath();fgc.moveTo(fd+64,0);fgc.lineTo(fd,64);fgc.stroke();}
+  var fenceTex=new THREE.CanvasTexture(fenceCv);fenceTex.encoding=THREE.sRGBEncoding;fenceTex.wrapS=fenceTex.wrapT=THREE.RepeatWrapping;fenceTex.anisotropy=renderer.capabilities.getMaxAnisotropy();
+  function wallBand(y0,y1,off,uScale,vScale){
+    var pos=[],uv=[],idx=[];
+    for(i=0;i<N;i++){wp=waypoints[i];p=wpPerp(i);
+      [1,-1].forEach(function(sd){var o=sd*off;pos.push(wp.x+p.x*o,wp.y+y0,wp.z+p.z*o, wp.x+p.x*o,wp.y+y1,wp.z+p.z*o);uv.push(i*uScale*sd,0,i*uScale*sd,vScale);});
+      if(i<N-1){b=i*4;var wq=waypoints[i+1],pq=wpPerp(i+1);
+        if(!nearPitPath(wp.x+p.x*off,wp.z+p.z*off)&&!nearPitPath(wq.x+pq.x*off,wq.z+pq.z*off)) idx.push(b,b+4,b+1,b+1,b+4,b+5);
+        if(!nearPitPath(wp.x-p.x*off,wp.z-p.z*off)&&!nearPitPath(wq.x-pq.x*off,wq.z-pq.z*off)) idx.push(b+2,b+3,b+6,b+6,b+3,b+7);}}
+    var geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+    geo.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));geo.setIndex(idx);geo.computeVertexNormals();return geo;
+  }
   hw=TW*0.5+CURB;
-  for(i=0;i<N;i++){
-    wp=waypoints[i];p=wpPerp(i);
-    baPos.push(wp.x+p.x*hw,wp.y,    wp.z+p.z*hw,
-               wp.x+p.x*hw,wp.y+BH, wp.z+p.z*hw,
-               wp.x-p.x*hw,wp.y,    wp.z-p.z*hw,
-               wp.x-p.x*hw,wp.y+BH, wp.z-p.z*hw);
-    if(i<N-1){
-      b=i*4;
-      var wp2=waypoints[i+1],p2=wpPerp(i+1);
-      if(!nearPitPath(wp.x+p.x*hw,wp.z+p.z*hw)&&!nearPitPath(wp2.x+p2.x*hw,wp2.z+p2.z*hw))
-        baIdx.push(b,b+4,b+1,b+1,b+4,b+5);
-      if(!nearPitPath(wp.x-p.x*hw,wp.z-p.z*hw)&&!nearPitPath(wp2.x-p2.x*hw,wp2.z-p2.z*hw))
-        baIdx.push(b+2,b+6,b+3,b+3,b+6,b+7);
-    }
-  }
-  var baGeo=new THREE.BufferGeometry();
-  baGeo.setAttribute('position',new THREE.Float32BufferAttribute(baPos,3));
-  baGeo.setIndex(baIdx);baGeo.computeVertexNormals();
-  scene.add(new THREE.Mesh(baGeo,new THREE.MeshStandardMaterial({color:0x44464e,roughness:0.28,metalness:0.7})));
-
-  var strPos=[],strIdx=[];
-  var sY=BH*0.58,sH=0.28,strHw=TW*0.5+CURB;
-  for(i=0;i<N;i++){
-    wp=waypoints[i];p=wpPerp(i);
-    strPos.push(wp.x+p.x*strHw,wp.y+sY,    wp.z+p.z*strHw,
-                wp.x+p.x*strHw,wp.y+sY+sH, wp.z+p.z*strHw,
-                wp.x-p.x*strHw,wp.y+sY,    wp.z-p.z*strHw,
-                wp.x-p.x*strHw,wp.y+sY+sH, wp.z-p.z*strHw);
-    if(i<N-1){
-      b=i*4;
-      var wpS=waypoints[i+1],pS=wpPerp(i+1);
-      if(!nearPitPath(wp.x+p.x*strHw,wp.z+p.z*strHw)&&!nearPitPath(wpS.x+pS.x*strHw,wpS.z+pS.z*strHw))
-        strIdx.push(b,b+4,b+1,b+1,b+4,b+5);
-      if(!nearPitPath(wp.x-p.x*strHw,wp.z-p.z*strHw)&&!nearPitPath(wpS.x-pS.x*strHw,wpS.z-pS.z*strHw))
-        strIdx.push(b+2,b+6,b+3,b+3,b+6,b+7);
-    }
-  }
-  var strGeo=new THREE.BufferGeometry();
-  strGeo.setAttribute('position',new THREE.Float32BufferAttribute(strPos,3));
-  strGeo.setIndex(strIdx);strGeo.computeVertexNormals();
-  scene.add(new THREE.Mesh(strGeo,new THREE.MeshStandardMaterial({color:0xCC0000,roughness:0.5})));
+  var wallMat=new THREE.MeshStandardMaterial({map:boardTex,roughness:0.75,metalness:0.0,side:THREE.DoubleSide,emissive:0xffffff,emissiveMap:boardTex,emissiveIntensity:0.10});
+  wallMat.userData.cm=1;var wallMesh=new THREE.Mesh(wallBand(0,WALL_H,hw,1/27,1),wallMat);wallMesh.receiveShadow=true;scene.add(wallMesh);
+  var capMat=new THREE.MeshStandardMaterial({color:new THREE.Color(0x8c8e92).convertSRGBToLinear(),roughness:0.9});capMat.userData.cm=1;
+  scene.add(new THREE.Mesh(wallBand(WALL_H,WALL_H+0.10,hw+0.06,0,1),capMat));
+  var fenceMat=new THREE.MeshStandardMaterial({map:fenceTex,transparent:true,alphaTest:0.04,side:THREE.DoubleSide,roughness:0.5,metalness:0.6,depthWrite:false});
+  fenceMat.userData.cm=1;scene.add(new THREE.Mesh(wallBand(WALL_H+0.1,FENCE_H,hw+0.12,2.31*0.9,(FENCE_H-WALL_H)*0.9),fenceMat));
+  var railMat=new THREE.MeshStandardMaterial({color:new THREE.Color(0x5a5e66).convertSRGBToLinear(),roughness:0.4,metalness:0.8,side:THREE.DoubleSide});railMat.userData.cm=1;
+  scene.add(new THREE.Mesh(wallBand(FENCE_H-0.08,FENCE_H,hw+0.14,0,1),railMat));
+  (function(){var posts=[];for(i=0;i<N;i+=2){wp=waypoints[i];p=wpPerp(i);[1,-1].forEach(function(sd){var px=wp.x+p.x*sd*(hw+0.16),pz=wp.z+p.z*sd*(hw+0.16);if(!nearPitPath(px,pz))posts.push([px,wp.y,pz]);});}
+    var pim=new THREE.InstancedMesh(new THREE.CylinderGeometry(0.05,0.05,FENCE_H-WALL_H,6),railMat,posts.length),d=new THREE.Object3D();
+    posts.forEach(function(q,k){d.position.set(q[0],q[1]+(FENCE_H+WALL_H)/2,q[2]);d.updateMatrix();pim.setMatrixAt(k,d.matrix);});scene.add(pim);})();
 
   var TS=9,TER=900,cx=-20,cz=185;
   var cols=Math.floor(TER/TS)+1,rows=cols;
@@ -2644,7 +2774,7 @@ function buildWorld(){
   var mk2=function(geo,mat,x,y,z){var m=new THREE.Mesh(geo,mat);m.position.set(x||0,y||0,z||0);return m;};
   var mConc2=new THREE.MeshStandardMaterial({color:0x141016,roughness:0.8,metalness:0.2});
   var mRoof2=new THREE.MeshStandardMaterial({color:0x18141e,roughness:0.5,metalness:0.5});
-  var crowdCols=[0xcc1111,0x1133cc,0xddcc00,0xffffff,0x118833,0xcc6600,0x880099,0x009988];
+  var crowdCols=[0x1b1f2a,0xff6a13,0x2b2f38,0xc8141e,0x101114,0xd9d9d9,0x1d3a7a,0x3a3f4a,0xff8a1c,0x50545c];
   crowdMats=crowdCols.map(function(hx){return new THREE.MeshStandardMaterial({color:hx,emissive:hx,emissiveIntensity:0.0,roughness:1});});
   function buildGrandstand(wpIdx,side,width,seatHex){
     var wp2=waypoints[wpIdx],p2=wpPerp(wpIdx);
@@ -2669,9 +2799,9 @@ function buildWorld(){
       dist2+=3;
     }
     var ox2=wp2.x+p2.x*side*dist2,oz2=wp2.z+p2.z*side*dist2;
-    var mS2=new THREE.MeshStandardMaterial({color:seatHex,emissive:seatHex,emissiveIntensity:0.55,roughness:0.6});
-    var mLED=new THREE.MeshStandardMaterial({color:seatHex,emissive:seatHex,emissiveIntensity:1.8,roughness:0.4});
-    var mAd2=new THREE.MeshStandardMaterial({color:NEON_RED,emissive:NEON_RED,emissiveIntensity:1.8,roughness:0.5});
+    var mS2=new THREE.MeshStandardMaterial({color:seatHex,roughness:0.7});
+    var mLED=new THREE.MeshStandardMaterial({color:0xfff4e0,emissive:0xfff4e0,emissiveIntensity:0.9,roughness:0.4});
+    var mAd2=new THREE.MeshStandardMaterial({map:boardTex,emissive:0xffffff,emissiveMap:boardTex,emissiveIntensity:0.25,roughness:0.6});mAd2.userData.cm=1;
     var g2=new THREE.Group();
     g2.add(mk2(new THREE.BoxGeometry(width,4,9  ),mConc2,0,2,   -1.5));
     g2.add(mk2(new THREE.BoxGeometry(width,3,7  ),mConc2,0,5.5,  3.5));
@@ -2705,13 +2835,13 @@ function buildWorld(){
     cg.position.set(ox2,wp2.y,oz2);cg.rotation.y=ry2;scene.add(cg);
     standAnchors.push({x:ox2,y:wp2.y+9,z:oz2,w:width*0.5});
   }
-  buildGrandstand( 10,+1,70,NEON_RED);
-  buildGrandstand( 10,-1,55,NEON_CYAN);
-  buildGrandstand(130,+1,50,NEON_AMBER);
-  buildGrandstand(280,-1,45,NEON_MAG);
-  buildGrandstand(450,+1,60,NEON_CYAN);
-  buildGrandstand(640,-1,40,NEON_RED);
-  buildGrandstand(790,+1,50,NEON_AMBER);
+  buildGrandstand( 10,+1,70,0x1d3a7a);
+  buildGrandstand( 10,-1,55,0x2a2d33);
+  buildGrandstand(130,+1,50,0x8a1620);
+  buildGrandstand(280,-1,45,0x1d3a7a);
+  buildGrandstand(450,+1,60,0x2a2d33);
+  buildGrandstand(640,-1,40,0x8a1620);
+  buildGrandstand(790,+1,50,0x1d3a7a);
 
   (function(){
     var poleMat=new THREE.MeshStandardMaterial({color:0x0c0c10,roughness:0.5,metalness:0.6});
@@ -2720,7 +2850,7 @@ function buildWorld(){
     var towerWps=[40,150,260,370,480,590,700,810];
     for(var fi=0;fi<towerWps.length;fi++){
       var wpI=towerWps[fi],side=(fi%2===0)?1:-1;
-      var fcol=NEON_CYCLE[fi%NEON_CYCLE.length];
+      var fcol=0xfff1dc;
       var lampMat=new THREE.MeshStandardMaterial({color:fcol,emissive:fcol,emissiveIntensity:2.6,roughness:0.4});
       var fwp=waypoints[wpI],fp=wpPerp(wpI);
       var fdist=TW*0.5+CURB+BH+34;
@@ -2861,12 +2991,12 @@ function buildWorld(){
     var gm={conc:new THREE.MeshStandardMaterial({color:0x16161c,roughness:0.7,metalness:0.2}),
             roof:new THREE.MeshStandardMaterial({color:0x101014,roughness:0.8,metalness:0.3}),
             metal:new THREE.MeshStandardMaterial({color:0x33343a,roughness:0.4,metalness:0.6}),
-            screen:new THREE.MeshStandardMaterial({color:0x1a0008,emissive:NEON_RED,emissiveIntensity:1.7,roughness:0.4}),
+            screen:new THREE.MeshStandardMaterial({color:0x06101f,emissive:0x3a78d8,emissiveIntensity:0.75,roughness:0.3}),
             tyre:new THREE.MeshStandardMaterial({color:0x111111,roughness:0.95}),line:mLine};
     for(var ti=0;ti<PIT_TEAMS.length;ti++){
       var cfg=PIT_TEAMS[ti],bx=BOX_X[ti];
       buildGarage(cfg,bx,gm);
-      var crew=buildPitCrew(cfg.col,bx);scene.add(crew.grp);
+      var crew=buildPitCrew(cfg.col,bx,cfg.acc);scene.add(crew.grp);
       teamCrew[cfg.id]=crew;
       buildPitWallStand(cfg,bx);
       [-9,0.5,9].forEach(function(ox,qi){
@@ -3200,7 +3330,7 @@ function buildWorld(){
       scene.add(new THREE.Mesh(tGeo,new THREE.MeshStandardMaterial({vertexColors:true,emissive:0x18181c,emissiveIntensity:0.4,roughness:0.8})));
     }
     // Walkers: sidewalk strips flanking each grandstand, plus millers circling the tents.
-    var crowdCols2=[0xcc1111,0x1133cc,0xddcc00,0xeeeeee,0x118833,0xcc6600,0x880099,0x009988];
+    var crowdCols2=[0x1b1f2a,0xff6a13,0x2b2f38,0xc8141e,0x101114,0xd9d9d9,0x1d3a7a,0x3a3f4a,0xff8a1c,0x50545c].map(function(h){return new THREE.Color(h).convertSRGBToLinear().getHex();});
     standDefs.forEach(function(sd){
       for(var k=-2;k<=2;k++){
         var wI=((sd[0]+k*14)%N+N)%N,siW=(sd[1]>0)?0:1;
@@ -3484,7 +3614,20 @@ function buildWorld(){
 // kicked off in the background just after load, and openGame() calls ensureWorld() as a
 // guaranteed fallback before the first frame renders.
 var _worldBuilt=false;
-function ensureWorld(){ if(_worldBuilt) return; _worldBuilt=true; buildWorld(); }
+// The world's colours and canvases are authored in sRGB; convert them once into the linear
+// working space (cars and anything tagged userData.cm already are) so the sRGB output pass
+// shows true colour and contrast instead of a washed-out pastel cast.
+function colorManage(root){
+  function cm(m){if(!m||m.userData.cm)return;m.userData.cm=1;
+    if(m.color&&!m.isShaderMaterial)m.color.convertSRGBToLinear();if(m.emissive)m.emissive.convertSRGBToLinear();
+    ['map','emissiveMap'].forEach(function(k){var t=m[k];if(t&&t.encoding!==THREE.sRGBEncoding){t.encoding=THREE.sRGBEncoding;t.needsUpdate=true;}});
+    m.needsUpdate=true;}
+  (function walk(o){if(o===gameCam||(o.userData&&(o.userData.wheels||o.userData.cm)))return;
+    if(o.material)(Array.isArray(o.material)?o.material:[o.material]).forEach(cm);
+    if(o.isLight&&!o.userData.cm){o.userData.cm=1;o.color.convertSRGBToLinear();if(o.groundColor)o.groundColor.convertSRGBToLinear();}
+    o.children.forEach(walk);})(root);
+}
+function ensureWorld(){ if(_worldBuilt) return; _worldBuilt=true; buildWorld(); colorManage(scene); }
 (window.requestIdleCallback||function(f){setTimeout(f,200);})(ensureWorld);
 
 /* NB: we deliberately do NOT set scene.environment. A PMREM env map of the night
@@ -3564,7 +3707,7 @@ function buildCar(bodyColor,accentColor,carNum,envMap,detailed,tyreCol,accent2){
   // {m,k,rain}: k scales the braking target per layer, rain marks the centre light so it can
   // blink FIA-style in the wet. Halo kept tight so the light stays a point, not a blob.
   var bgTex=brakeGlowTex();g.userData.brakeGlow=[];
-  [[-2.10,0.02,0,1.15,true],[-2.13,0.41,-0.80,0.9,false],[-2.13,0.41,0.80,0.9,false]].forEach(function(pt){
+  [[-2.09,-0.25,0,0.9,true],[-2.29,0.12,-0.482,0.7,false],[-2.29,0.12,0.482,0.7,false]].forEach(function(pt){
     [[0.50,1.0],[1.15,0.14]].forEach(function(ly){
       var bm=new THREE.SpriteMaterial({map:bgTex,transparent:true,opacity:0,blending:THREE.AdditiveBlending,depthWrite:false,fog:false});
       var bs=new THREE.Sprite(bm);bs.scale.set(ly[0]*pt[3],ly[0]*pt[3],1);bs.position.set(pt[0],pt[1],pt[2]);g.add(bs);
@@ -3587,7 +3730,7 @@ function wheelSync(grp,c,dt){
   if(ud.steerW&&ud.steerW.length){
     var h=c.heading||0,dh=(ud._phead===undefined)?0:h-ud._phead;ud._phead=h;
     if(dh>Math.PI)dh-=Math.PI*2;else if(dh<-Math.PI)dh+=Math.PI*2;
-    var tg=(c.speed>6)?(3.24*dh/(dt*Math.max(c.speed,8))):((c.steerIn||0)*0.30);
+    var tg=(c.steerSm!=null)?c.steerSm*0.40*(1-0.6*Math.min(c.speed/MAX_SPD,1)):(c.speed>6)?(3.24*dh/(dt*Math.max(c.speed,8))):0;
     tg=Math.max(-0.42,Math.min(0.42,tg));
     ud._svis=(ud._svis||0)+(tg-(ud._svis||0))*Math.min(dt*8,1);
     for(var j=0;j<ud.steerW.length;j++)ud.steerW[j].rotation.y=ud._svis;
@@ -3596,102 +3739,104 @@ function wheelSync(grp,c,dt){
 
 function buildCockpitWheel(){
   if(cockpitWheel) return;
-  var PI=Math.PI,env=gameEnvMap();
+  var PI=Math.PI,env=gameEnvMap(),F=window.F1FX;
+  function lin(h){return new THREE.Color(h).convertSRGBToLinear();}
   function M(geo,mat,x,y,z,rx,ry,rz){var m=new THREE.Mesh(geo,mat);m.position.set(x||0,y||0,z||0);m.rotation.set(rx||0,ry||0,rz||0);return m;}
-  function RB(w,h,d,r){return window.F1FX.roundedBox(w,h,d,r);}
-  // Modern (2022+) F1 wheel: rectangular carbon faceplate, suede side grips, titanium bezel,
-  // big central LCD, top rev-LED strip, anodised buttons + rotaries, carbon shift/clutch paddles.
-  // The whole face lives under `spin` (rotates with steering); only the column/boss stay static.
-  // Procedural Alcantara/suede micro-fibre: dark base + fine speckle, used as map+bump so the
-  // grips read as real suede instead of flat plastic. color stays white so the map sets the tone.
+  // 2022+ F1 wheel (~270 x 170 mm): one carbon body with moulded side grips, top LCD under a
+  // 15-LED shift strip, anodised rotaries + buttons, carbon shift/clutch paddles behind, and the
+  // driver's gloved hands on the grips. Everything that turns lives in `spin`; the forearms are
+  // re-aimed every frame from the wrists to fixed elbows so they follow the wheel like real arms.
   function suedeTex(){var c=document.createElement('canvas');c.width=c.height=128;var g=c.getContext('2d');
-    g.fillStyle='#0a0a0c';g.fillRect(0,0,128,128);
-    for(var i=0;i<4200;i++){var v=16+((Math.random()*30)|0);g.fillStyle='rgba('+v+','+v+','+(v+3)+','+(0.45+Math.random()*0.5).toFixed(2)+')';g.fillRect((Math.random()*128)|0,(Math.random()*128)|0,1,1);}
-    var t=new THREE.CanvasTexture(c);t.wrapS=t.wrapT=THREE.RepeatWrapping;t.repeat.set(2,3);return t;}
+    g.fillStyle='#0c0c0e';g.fillRect(0,0,128,128);
+    for(var i=0;i<4200;i++){var v=18+((Math.random()*30)|0);g.fillStyle='rgba('+v+','+v+','+(v+3)+','+(0.45+Math.random()*0.5).toFixed(2)+')';g.fillRect((Math.random()*128)|0,(Math.random()*128)|0,1,1);}
+    var t=new THREE.CanvasTexture(c);t.encoding=THREE.sRGBEncoding;t.wrapS=t.wrapT=THREE.RepeatWrapping;t.repeat.set(1,3);return t;}
   var sTex=suedeTex();
-  var carbon=new THREE.MeshStandardMaterial({color:0x101015,map:carbonTex(),metalness:0.42,roughness:0.45,emissive:0x060608,emissiveIntensity:0.5});
-  var carbonRecess=new THREE.MeshStandardMaterial({color:0x090a0e,map:carbonTex(),metalness:0.40,roughness:0.52,emissive:0x030305,emissiveIntensity:0.4});
-  var suede=new THREE.MeshStandardMaterial({color:0xffffff,map:sTex,bumpMap:sTex,bumpScale:0.004,metalness:0.0,roughness:1.0,emissive:0x040405,emissiveIntensity:0.42});
-  var stitchM=new THREE.MeshStandardMaterial({color:0x8c8c96,metalness:0.0,roughness:0.85,emissive:0x1a1a1e,emissiveIntensity:0.4});
-  var titan=new THREE.MeshStandardMaterial({color:0x8d939b,metalness:0.9,roughness:0.32,emissive:0x0c0e11,emissiveIntensity:0.5});
-  var dark=new THREE.MeshStandardMaterial({color:0x090a0d,metalness:0.4,roughness:0.6,emissive:0x050506,emissiveIntensity:0.5});
-  // Thin glossy cover glass that floats over the LCD canvas (composites over the lit screen).
-  var glass=new THREE.MeshStandardMaterial({color:0x05070a,metalness:0.1,roughness:0.08,transparent:true,opacity:0.16,depthWrite:false,emissive:0x02040a,emissiveIntensity:0.22});
-  if(env){[carbon,carbonRecess,titan,dark,glass].forEach(function(m){m.envMap=env;m.envMapIntensity=0.6;});}
-  function anod(c){return new THREE.MeshStandardMaterial({color:c,metalness:0.55,roughness:0.34,emissive:c,emissiveIntensity:0.5});}
+  var carbon=new THREE.MeshPhysicalMaterial({color:lin(0x55575e),map:carbonTex(),metalness:0.2,roughness:0.38,clearcoat:0.9,clearcoatRoughness:0.12});
+  var grip=new THREE.MeshStandardMaterial({color:0xffffff,map:sTex,bumpMap:sTex,bumpScale:0.003,roughness:1.0,metalness:0.0});
+  var titan=new THREE.MeshStandardMaterial({color:lin(0x9aa0a8),metalness:0.9,roughness:0.3});
+  var dark=new THREE.MeshStandardMaterial({color:lin(0x0b0c0f),metalness:0.3,roughness:0.6});
+  var glove=new THREE.MeshStandardMaterial({color:lin(0x1C2649),roughness:0.85,metalness:0.0});
+  var gloveR=new THREE.MeshStandardMaterial({color:lin(0xD40F2B),roughness:0.8,metalness:0.0});
+  var palm=new THREE.MeshStandardMaterial({color:lin(0x2a2c30),roughness:0.95,metalness:0.0});
+  var suit=new THREE.MeshStandardMaterial({color:lin(0x19213F),roughness:0.9,metalness:0.0});
+  var glass=new THREE.MeshStandardMaterial({color:0x05070a,metalness:0.1,roughness:0.06,transparent:true,opacity:0.18,depthWrite:false});
+  if(env){[carbon,titan,dark,glass].forEach(function(m){m.envMap=env;m.envMapIntensity=0.7;});}
+  function anod(c){return new THREE.MeshStandardMaterial({color:lin(c),metalness:0.6,roughness:0.3,emissive:lin(c),emissiveIntensity:0.25});}
   var wheel=new THREE.Group(),spin=new THREE.Group();
 
-  // --- Carbon faceplate + titanium bezel frame (rounded rectangle) ---
-  spin.add(M(RB(0.330,0.232,0.014,0.030),titan,0,0,-0.002));   // bezel peeks ~0.01 around the plate
-  spin.add(M(RB(0.310,0.212,0.026,0.026),carbonRecess,0,0,0.006));   // recessed carbon plate
+  // --- carbon body: flat top, shoulders rolling down into the grips, stepped bottom ---
+  var sh=new THREE.Shape();
+  sh.moveTo(-0.080,0.068);sh.lineTo(0.080,0.068);sh.quadraticCurveTo(0.112,0.068,0.122,0.048);
+  sh.lineTo(0.128,-0.050);sh.quadraticCurveTo(0.128,-0.074,0.104,-0.074);sh.lineTo(0.052,-0.064);
+  sh.quadraticCurveTo(0.040,-0.084,0.020,-0.086);sh.lineTo(-0.020,-0.086);sh.quadraticCurveTo(-0.040,-0.084,-0.052,-0.064);
+  sh.lineTo(-0.104,-0.074);sh.quadraticCurveTo(-0.128,-0.074,-0.128,-0.050);sh.lineTo(-0.122,0.048);
+  sh.quadraticCurveTo(-0.112,0.068,-0.080,0.068);
+  var bodyGeo=new THREE.ExtrudeGeometry(sh,{depth:0.016,bevelEnabled:true,bevelThickness:0.005,bevelSize:0.004,bevelSegments:3,curveSegments:10});
+  bodyGeo.translate(0,0,-0.008);
+  spin.add(M(bodyGeo,carbon));
 
-  // --- Rim: rectangular flat-top / flat-bottom hoop with rounded corners ---
-  var hw=0.190,ht=0.092,hb=0.110;
-  var outline=[
-    new THREE.Vector3(0,ht,0),new THREE.Vector3(hw*0.52,ht,0),new THREE.Vector3(hw,ht*0.42,0),
-    new THREE.Vector3(hw,-hb*0.40,0),new THREE.Vector3(hw*0.62,-hb,0),new THREE.Vector3(hw*0.22,-hb,0),
-    new THREE.Vector3(0,-hb,0),new THREE.Vector3(-hw*0.22,-hb,0),new THREE.Vector3(-hw*0.62,-hb,0),
-    new THREE.Vector3(-hw,-hb*0.40,0),new THREE.Vector3(-hw,ht*0.42,0),new THREE.Vector3(-hw*0.52,ht,0)
-  ];
-  var rimCrv=new THREE.CatmullRomCurve3(outline,true,'catmullrom',0.5);
-  spin.add(new THREE.Mesh(new THREE.TubeGeometry(rimCrv,180,0.0185,14,true),carbon));
-
-  // --- Suede side grips: thick contoured pads, toed-in ~12deg, with stitch line + thumb scoop ---
+  // --- moulded grips: thick tapered suede handles proud behind the body, toed out at the top ---
+  var gp=[];for(var i=0;i<=12;i++){var t=i/12,r=0.018+0.008*Math.sin(t*PI)-0.002*t;gp.push(new THREE.Vector2(Math.max(0.004,r*Math.min(1,Math.sin(t*PI)*3)),-0.064+t*0.128));}
   [-1,1].forEach(function(s){
-    spin.add(M(new THREE.CylinderGeometry(0.036,0.030,0.176,20),suede,s*(hw-0.006),-0.014,0.028,0,0,s*0.21));
-    spin.add(M(RB(0.030,0.150,0.020,0.010),stitchM,s*(hw-0.052),-0.010,0.056,0,0,s*0.21)); // stitch seam strip
-    spin.add(M(RB(0.026,0.066,0.014,0.008),dark,s*(hw-0.034),0.030,0.064,0,0,s*0.21));      // thumb scoop recess
+    var gm=M(new THREE.LatheGeometry(gp,18),grip,s*0.122,-0.008,-0.010,0,0,-s*0.10);gm.scale.set(1.0,1,1.35);spin.add(gm);
   });
 
-  // --- Central LCD display (256x150 canvas) raised PROUD of the carbon faceplate (front face
-  // at z=0.019) so the screen module never shares a depth with the plate -> no z-fighting/glitch.
-  spin.add(M(RB(0.214,0.130,0.012,0.012),titan,0,0.020,0.020));   // raised screen surround, front ~0.026
+  // --- LCD under glass, raised clear of the body so it never z-fights ---
+  spin.add(M(F.roundedBox(0.104,0.066,0.006,0.006),dark,0,0.020,0.012));
   var dcv=document.createElement('canvas');dcv.width=256;dcv.height=150;var dctx=dcv.getContext('2d');
-  var dtex=new THREE.CanvasTexture(dcv);
-  var dmat=new THREE.MeshBasicMaterial({map:dtex});
-  dmat.polygonOffset=true;dmat.polygonOffsetFactor=-1;dmat.polygonOffsetUnits=-1;  // always win the depth tie
-  spin.add(M(new THREE.PlaneGeometry(0.200,0.117),dmat,0,0.020,0.0275));            // screen proud of the surround
-  spin.add(M(new THREE.PlaneGeometry(0.206,0.122),glass,0,0.020,0.0285));           // glossy cover glass over the screen
+  var dtex=new THREE.CanvasTexture(dcv);dtex.encoding=THREE.sRGBEncoding;
+  var dmat=new THREE.MeshBasicMaterial({map:dtex,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1});
+  spin.add(M(new THREE.PlaneGeometry(0.096,0.0565),dmat,0,0.020,0.0156));
+  spin.add(M(new THREE.PlaneGeometry(0.100,0.060),glass,0,0.020,0.0162));
   cwDisp={cv:dcv,ctx:dctx,tex:dtex};
 
-  // --- Rev-light strip across the top: green -> red -> violet shift lights ---
-  spin.add(M(RB(0.300,0.026,0.008,0.006),dark,0,0.099,0.018));
+  // --- shift lights: 15 LEDs green -> red -> blue across the top edge ---
+  spin.add(M(F.roundedBox(0.150,0.010,0.005,0.003),dark,0,0.060,0.011));
   cwLeds=[];
-  for(var li=0;li<15;li++){var t=li/14;var lc=t<0.47?0x16ff4a:t<0.80?0xff2a16:0x9a35ff;
+  for(var li=0;li<15;li++){var f=li/14,lc=f<0.34?0x19ff52:f<0.67?0xff2a1a:0x3a66ff;
     var lm=new THREE.MeshStandardMaterial({color:0x07070a,emissive:lc,emissiveIntensity:0.10});
-    spin.add(M(new THREE.BoxGeometry(0.0118,0.014,0.006),lm,(li-7)*0.0190,0.099,0.023));cwLeds.push(lm);}
+    spin.add(M(new THREE.BoxGeometry(0.0072,0.006,0.003),lm,(li-7)*0.0096,0.060,0.0143));cwLeds.push(lm);}
 
-  // --- Anodised buttons + rotaries flanking the display ---
-  function btn(x,y,c,r){r=r||0.0108;
-    spin.add(M(new THREE.CylinderGeometry(r,r,0.012,16),titan,x,y,0.017,PI/2,0,0));
-    spin.add(M(new THREE.CylinderGeometry(r*0.78,r*0.78,0.014,16),anod(c),x,y,0.024,PI/2,0,0));}
-  function rotary(x,y,c,r){r=r||0.024;
-    spin.add(M(new THREE.CylinderGeometry(r*1.18,r*1.30,0.010,20),dark,x,y,0.016,PI/2,0,0));   // knurled base ring
-    spin.add(M(new THREE.CylinderGeometry(r,r*0.94,0.020,20),titan,x,y,0.022,PI/2,0,0));       // knob
-    spin.add(M(new THREE.BoxGeometry(0.005,r*0.82,0.004),anod(c),x,y+r*0.42,0.033));}          // pointer marker
-  // three buttons each side of the screen
-  var lCol=[0xff3b30,0xffcc00,0x0a84ff],rCol=[0x34c759,0xf2f2f2,0xff3b30];
-  for(var b=0;b<3;b++){btn(-0.122,0.052-b*0.044,lCol[b]);btn(0.122,0.052-b*0.044,rCol[b]);}
-  // upper-corner mode rotaries, lower-corner clutch/bite rotaries
-  rotary(-0.122,-0.072,0xffcc00);rotary(0.122,-0.072,0xff3b30);
-  // a couple of pit/DRS buttons along the bottom
-  btn(-0.034,-0.082,0x34c759,0.012);btn(0.034,-0.082,0x0a84ff,0.012);
+  // --- controls: buttons flank the screen, four rotaries along the bottom ---
+  function btn(x,y,c,r){r=r||0.0062;spin.add(M(new THREE.CylinderGeometry(r*1.25,r*1.25,0.004,16),titan,x,y,0.0115,PI/2,0,0));
+    spin.add(M(new THREE.CylinderGeometry(r,r,0.006,16),anod(c),x,y,0.0135,PI/2,0,0));}
+  function rotary(x,y,c){spin.add(M(new THREE.CylinderGeometry(0.0115,0.0125,0.010,20),dark,x,y,0.014,PI/2,0,0));
+    spin.add(M(new THREE.CylinderGeometry(0.0098,0.0098,0.012,20),titan,x,y,0.016,PI/2,0,0));
+    spin.add(M(new THREE.BoxGeometry(0.0024,0.008,0.002),anod(c),x,y+0.0048,0.0225));}
+  var lc2=[0xff3b30,0x0a84ff,0xffcc00],rc2=[0x34c759,0xf2f2f2,0xff9500];
+  for(var b=0;b<3;b++){btn(-0.072,0.042-b*0.022,lc2[b]);btn(0.072,0.042-b*0.022,rc2[b]);}
+  rotary(-0.084,-0.036,0xffcc00);rotary(-0.040,-0.040,0x0a84ff);rotary(0.040,-0.040,0xff3b30);rotary(0.084,-0.036,0x34c759);
+  btn(0,-0.032,0xff2d55,0.0075);btn(-0.016,-0.062,0xf2f2f2,0.005);btn(0.016,-0.062,0x34c759,0.005);
 
-  // --- Carbon shift + clutch paddles behind the wheel (rotate with it) ---
+  // --- paddles behind the body + quick-release boss ---
   [-1,1].forEach(function(s){
-    spin.add(M(RB(0.013,0.118,0.060,0.006),carbon,s*0.150,-0.004,-0.052,0,s*0.42,s*0.14));   // shift paddle
-    spin.add(M(RB(0.011,0.070,0.034,0.005),dark,s*0.092,-0.040,-0.044,0,s*0.55,0));           // clutch paddle
+    spin.add(M(F.roundedBox(0.058,0.072,0.006,0.008),carbon,s*0.098,0.010,-0.022,0,s*0.12,s*0.10));
+    spin.add(M(F.roundedBox(0.044,0.030,0.005,0.008),dark,s*0.058,-0.050,-0.024,0,s*0.10,0));
   });
-  // central quick-release boss
-  spin.add(M(new THREE.CylinderGeometry(0.030,0.026,0.030,20),titan,0,-0.054,0.012,PI/2,0,0));
-  spin.add(M(new THREE.CylinderGeometry(0.018,0.018,0.034,16),dark,0,-0.054,0.000,PI/2,0,0));
+  spin.add(M(new THREE.CylinderGeometry(0.020,0.024,0.030,20),titan,0,-0.004,-0.026,PI/2,0,0));
+
+  // --- gloved hands: back of hand outboard of each grip, four fingers wrapping round behind,
+  // thumb resting on the face at the shoulder; red cuff at the wrist ---
+  var wrists=[];
+  [-1,1].forEach(function(s){
+    var h=new THREE.Group();h.position.set(s*0.122,-0.004,-0.010);h.rotation.z=-s*0.10;
+    var back=M(new THREE.SphereGeometry(1,18,14),glove,s*0.020,0.002,-0.004);back.scale.set(0.022,0.050,0.032);h.add(back);
+    for(var k=0;k<4;k++){var fg=M(new THREE.TorusGeometry(0.023,0.0085,8,14,PI*1.05),palm,0,0.030-k*0.019,-0.004,-PI/2,0,0);h.add(fg);}
+    var th=M(new THREE.CylinderGeometry(0.0085,0.0095,0.040,10),glove,-s*0.010,0.034,0.020,0.25,0,s*0.95);h.add(th);
+    h.add(M(new THREE.SphereGeometry(0.0090,10,8),palm,-s*0.026,0.044,0.022));
+    var cuff=M(new THREE.CylinderGeometry(0.026,0.026,0.022,16),gloveR,s*0.030,-0.050,-0.012,0,0,s*0.5);h.add(cuff);
+    spin.add(h);wrists.push({s:s,p:new THREE.Vector3(s*0.150,-0.060,-0.020)});
+  });
 
   wheel.add(spin);
-  // --- Static steering column + dash housing (do not spin) ---
-  wheel.add(M(new THREE.CylinderGeometry(0.024,0.034,0.26,14),dark,0,-0.05,-0.18,PI/2,0,0));
-  wheel.add(M(RB(0.74,0.12,0.24,0.05),dark,0,-0.225,-0.02));
+  // forearms (race-suit sleeves) — static parents, aimed each frame in updateCockpitWheel
+  var arms=[];
+  wrists.forEach(function(w){var a=new THREE.Mesh(new THREE.CylinderGeometry(0.034,0.042,1,14),suit);a.frustumCulled=false;wheel.add(a);
+    arms.push({m:a,w:w.p,elbow:new THREE.Vector3(w.s*0.30,-0.30,0.24)});});
+  wheel.add(M(new THREE.CylinderGeometry(0.016,0.020,0.20,14),dark,0,-0.010,-0.130,PI/2,0,0));
+  wheel.userData.arms=arms;
   cockpitWheel=wheel;cwSpin=spin;
-  wheel.position.set(0,-0.262,-0.43);wheel.rotation.x=-0.33;
+  wheel.position.set(0,-0.215,-0.50);wheel.rotation.x=-0.36;
   wheel.visible=false;
   wheel.traverse(function(o){if(o.isMesh){o.frustumCulled=false;o.castShadow=false;o.receiveShadow=false;}});
   gameCam.add(wheel);
@@ -3811,7 +3956,7 @@ function initRace(){
     gp++;
   });
 
-  playerGrp=buildCar(0x0A1530,0xD7202E,1,gameEnvMap(),true,null,0xFBC900);scene.add(playerGrp);
+  playerGrp=buildCar(0x19213F,0xD40F2B,1,gameEnvMap(),true,null,0xFBC900);scene.add(playerGrp);
   buildCockpitWheel();
   var pslot=gridSlot(PLAYER_GRID),sp=spawnPos(pslot.ti,pslot.lat);
   P.x=sp.x;P.z=sp.z;P.y=sp.y;P.heading=sp.heading;
@@ -3851,7 +3996,7 @@ function initRace(){
   playerGrp.position.set(P.x,P.y+RIDE_H,P.z);playerGrp.rotation.y=P.heading-Math.PI/2;
   var d0=wpDir(P.tIdx);
   gameCam.position.set(P.x-d0.x*28,P.y+13,P.z-d0.z*28);
-  camSmooth.copy(gameCam.position);camVel.set(0,0,0);
+  camSmooth.copy(gameCam.position);camSmooth._px=undefined;camVel.set(0,0,0);
   gameCam.lookAt(new THREE.Vector3(P.x+d0.x*8,P.y+0.5,P.z+d0.z*8));
   gameCam.fov=80;gameCam.updateProjectionMatrix();
 }
@@ -4119,10 +4264,11 @@ var WEATHER=(function(){
   return {set:set,update:update};
 })();
 function applyWeatherVisuals(w){
-  if(w.id==='WET'){scene.fog.color.setHex(0x1a2440);scene.fog.density=0.0030;renderer.toneMappingExposure=0.82;}
-  else if(w.id==='HOT'){scene.fog.color.setHex(0x2a1a18);scene.fog.density=0.0016;renderer.toneMappingExposure=1.18;}
-  else if(w.id==='WINDY'){scene.fog.color.setHex(0x10141f);scene.fog.density=0.0020;renderer.toneMappingExposure=1.02;}
-  else {scene.fog.color.setHex(CITY_FOG);scene.fog.density=0.0017;renderer.toneMappingExposure=1.0;}
+  if(w.id==='WET'){scene.fog.color.setHex(0x2a3248);scene.fog.density=0.0030;renderer.toneMappingExposure=1.0;}
+  else if(w.id==='HOT'){scene.fog.color.setHex(0x30282c);scene.fog.density=0.0016;renderer.toneMappingExposure=1.25;}
+  else if(w.id==='WINDY'){scene.fog.color.setHex(0x1f2536);scene.fog.density=0.0020;renderer.toneMappingExposure=1.15;}
+  else {scene.fog.color.setHex(CITY_FOG);scene.fog.density=0.0019;renderer.toneMappingExposure=1.2;}
+  scene.fog.color.convertSRGBToLinear();
 }
 
 var DRS_ZONES=[{s:868,e:112},{s:545,e:645}];
@@ -4146,7 +4292,7 @@ function gapAheadSec(car){
 
 function updatePlayer(dt){
   if(P.dnf){
-    P.thr=0;P.brk=0;P.drs=false;P.steerIn=0;
+    P.thr=0;P.brk=0;P.drs=false;P.steerIn=0;P.steerSm=0;
     if(hudDrs) hudDrs.className='hud-drs';
     P.speed=Math.max(0,P.speed-dt*6);
     var ddP=wpDir(P.tIdx),ppP=wpPerp(P.tIdx),wwP=waypoints[P.tIdx];
@@ -4166,6 +4312,7 @@ function updatePlayer(dt){
   var sl=(keys['ArrowLeft']||keys['KeyA'])?1:0;
   var sr=(keys['ArrowRight']||keys['KeyD'])?1:0;
   var si=sl-sr;P.steerIn=si;
+  var sRate=(si===0||si*(P.steerSm||0)<0)?9:5.5;P.steerSm=(P.steerSm||0)+Math.max(-sRate*dt,Math.min(sRate*dt,si-(P.steerSm||0)));
   var inZone=drsZoneIndex(P.tIdx)>=0;
   P.drsArmed=inZone&&gapAheadSec(P)<1.0;
   if((keys['ShiftLeft']||keys['ShiftRight'])&&P.drsArmed) P.drs=true;
@@ -4179,16 +4326,14 @@ function updatePlayer(dt){
   if(keys['KeyP']&&!P._pitKey&&P.pitState==='NONE'){P._pitArmed=!P._pitArmed;if(P._pitArmed&&P._pitCompound==null)P._pitCompound=P.compound;radio(P._pitArmed?'Copy, box this lap — pick a compound (1/2/3), pit after the line.':'Stay out, box cancelled.',false);}
   P._pitKey=keys['KeyP'];
   if(P._pitArmed||P.pitState==='LANE'){if(keys['Digit1'])P._pitCompound=0;else if(keys['Digit2'])P._pitCompound=1;else if(keys['Digit3'])P._pitCompound=2;}
-  if(P._pitArmed&&P.pitState==='NONE'&&P.tIdx>=2&&P.tIdx<=22&&P.lap<LAPS){
+  if(P._pitArmed&&P.pitState==='NONE'&&P.tIdx>=2&&P.tIdx<=12&&P.lap<LAPS){
     P.pitState='LANE';P.pitS=pitSFromX(P.x);P._pitArmed=false;
     var _epp=pitPointAt(P.pitS);P._pitErrZ=P.z-_epp.z;P._pitErrH=P.heading-_epp.heading;
   }
-  // Drive-in pit entry: commit only when the player has clearly left the track onto the pit entry
-  // apron — no P-press required. The zone starts at the apron edge (z=50.5; track edge+curb at
-  // x=-280 is ~48.9 with TW=16.8 and shrinks downstream), so running wide on the straight or the
-  // final-corner exit never triggers it; you have to deliberately steer across the curb into the
-  // entry road.
-  if(P.pitState==='NONE'&&P.lap<LAPS&&P.x>-280&&P.x<-160&&P.z>=50.5&&P.z<70){
+  // Drive-in pit entry: steer onto the entry road (pit side of its centreline) heading down the
+  // straight. Where the road still overlaps the track (x<-285) the car must also be angling toward
+  // the pits, so simply running wide on the straight never commits.
+  if(P.pitState==='NONE'&&P.lap<LAPS&&P.x>-306&&P.x<-160&&P.z<70&&Math.sin(P.heading)>0.7&&P.z>pitZAtX(P.x)-1.4&&(P.x>-285||Math.cos(P.heading)>0.05)){
     P.pitState='LANE';P.pitS=pitSFromX(P.x);P._pitArmed=false;
     if(P._pitCompound==null)P._pitCompound=P.compound;
     var _epp2=pitPointAt(P.pitS);P._pitErrZ=P.z-_epp2.z;P._pitErrH=P.heading-_epp2.heading;
@@ -4211,7 +4356,7 @@ function updatePlayer(dt){
   var acc=(thr*ENG-brk*BRK-DRAG*P.speed*P.speed)/CAR_MASS;
   P.speed=Math.max(0,Math.min(P.speed+acc*dt,maxSpd));
   var ms=Math.PI/5*(1-0.6*P.speed/MAX_SPD);
-  var ty=si*ms*Math.min(P.speed/5,1);
+  var ty=P.steerSm*ms*Math.min(P.speed/5,1);
   P.yawRate+=(ty-P.yawRate)*Math.min(dt*6,1);P.yawRate*=Math.max(0,1-dt*7.5);
   var latLoad=Math.abs(P.yawRate)*P.speed;
   var gripLim=GRIP_LIMIT*gF*(1-P.dmgFront*0.30);
@@ -4552,7 +4697,7 @@ function updateAI(ai,dt){
   }
 
   aiCrossing(ai);
-  if(ai.pitState==='NONE'&&ai.pitLap&&ai.lap===ai.pitLap&&ai.tIdx>=2&&ai.tIdx<=22&&ai.lap<LAPS){
+  if(ai.pitState==='NONE'&&ai.pitLap&&ai.lap===ai.pitLap&&ai.tIdx>=2&&ai.tIdx<=12&&ai.lap<LAPS){
     ai.pitState='LANE';ai.pitS=pitSFromX(ai.x);ai.pitLap=0;
     var remain=LAPS-ai.lap;
     var nc=weather.best+(remain>=3?1:0)-(remain<=1?1:0)+(Math.random()<0.25?(Math.random()<0.5?-1:1):0);
@@ -4687,10 +4832,11 @@ function applyDamageVisual(grp,c){
   if(u.rw) u.rw.rotation.z=c.dmgRear*0.40;
   if(u.bodyMat){
     var d=c.damage;
-    if(u._baseCol===undefined) u._baseCol=u.bodyMat.color.clone();
-    u.bodyMat.roughness=0.22+d*0.55;
-    u.bodyMat.clearcoat=1.0-d*0.85;
-    u.bodyMat.color.copy(u._baseCol).multiplyScalar(1-d*0.45);
+    (u.paintMats||[u.bodyMat]).forEach(function(m){
+      if(!m.userData.base) m.userData.base={col:m.color.clone(),r:m.roughness,cc:m.clearcoat};
+      var b=m.userData.base;m.roughness=Math.min(1,b.r+d*0.4);m.clearcoat=b.cc*(1-d*0.85);
+      m.color.copy(b.col).multiplyScalar(1-d*0.45);
+    });
   }
 }
 function resolveCollisions(){
@@ -4994,9 +5140,19 @@ function drawWheelDisp(d){
 }
 function updateCockpitWheel(dt){
   if(!cockpitWheel) return;
-  cwSteer+=((P.steerIn||0)-cwSteer)*Math.min(dt*9,1);
-  if(cwSpin) cwSpin.rotation.z=-cwSteer*2.4;
+  // Wheel angle = steering rack position x lock. Lock shrinks with speed like a real F1 car
+  // (~100deg at a hairpin, ~35deg flat out). +z spins counter-clockwise as the driver sees it,
+  // which is a LEFT turn (steerIn > 0).
+  var lock=1.75*(1-0.65*Math.min(P.speed/MAX_SPD,1));
+  cwSteer+=((P.steerSm||0)*lock-cwSteer)*Math.min(dt*14,1);
+  if(cwSpin) cwSpin.rotation.z=cwSteer;
   if(!cockpitMode) return;
+  var arms=cockpitWheel.userData.arms;
+  if(arms){var c=Math.cos(cwSteer),sn=Math.sin(cwSteer),up=new THREE.Vector3(0,1,0);
+    arms.forEach(function(a){var wx=a.w.x*c-a.w.y*sn,wy=a.w.x*sn+a.w.y*c;
+      var d=new THREE.Vector3(a.elbow.x-wx,a.elbow.y-wy,a.elbow.z-a.w.z),L=d.length();
+      a.m.position.set((wx+a.elbow.x)/2,(wy+a.elbow.y)/2,(a.w.z+a.elbow.z)/2);a.m.scale.set(1,L,1);
+      a.m.quaternion.setFromUnitVectors(up,d.normalize());});}
   if(cwLeds){
     // Sequential shift-light rev bar driven by a smoothed engine-rev (self-contained so it works
     // with audio off): fills green->red->violet as revs rise, drains as they fall, dips/refills on
@@ -5020,21 +5176,32 @@ function updateCamera(dt){
     gameCam.position.set(P.x-d0.x*28,wy0+13,P.z-d0.z*28);
     gameCam.lookAt(new THREE.Vector3(P.x+d0.x*8,wy0+0.5,P.z+d0.z*8));
     gameCam.fov=80;gameCam.updateProjectionMatrix();
-    camSmooth.copy(gameCam.position);camVel.set(0,0,0);return;
+    camSmooth.copy(gameCam.position);camSmooth._px=undefined;camVel.set(0,0,0);return;
   }
   if(gameState!=='RACING'&&gameState!=='FINISHED') return;
+  if(!cockpitMode&&(P.pitState==='ENTER'||P.pitState==='BOX'||P.pitState==='LEAVE')){
+    // Broadcast pit cam: low on the pit-wall side, just ahead of the box, tracking the car in.
+    var pbx=boxXOf(P),pcam=new THREE.Vector3(pbx+9.5,P.y+5.2,PIT_Z-4.0);
+    camSmooth.lerp(pcam,Math.min(dt*2.2,1));camVel.set(0,0,0);camSmooth._px=P.x;camSmooth._py=P.y;camSmooth._pz=P.z;
+    gameCam.position.copy(camSmooth);gameCam.lookAt(P.x-0.6,P.y+RIDE_H-0.2,P.z+1.2);
+    gameCam.fov+=(36-gameCam.fov)*Math.min(dt*3,1);gameCam.updateProjectionMatrix();return;
+  }
   if(cockpitMode){
     var fx=Math.sin(P.heading),fz=Math.cos(P.heading);
-    var lx=fz,lz=-fx,lean=(P.steerIn||0)*0.05;
-    var dip=(P.brk?-0.04:0);
-    var ex=P.x+fx*0.42+lx*lean,ey=P.y+RIDE_H+0.78+dip,ez=P.z+fz*0.42+lz*lean;
+    var lx=fz,lz=-fx,lean=(P.steerSm||0)*0.02;
+    var dip=(P.brk?-0.015:0);
+    var ex=P.x+fx*0.30+lx*lean,ey=P.y+RIDE_H+0.215+dip,ez=P.z+fz*0.30+lz*lean;
     gameCam.position.set(ex,ey,ez);
     var pitch=(P.brk?-0.10:0)+(P.thr?0.05:0);
-    gameCam.lookAt(new THREE.Vector3(ex+fx*30,ey-0.12+pitch,ez+fz*30));
+    gameCam.lookAt(new THREE.Vector3(ex+fx*30,ey-1.2+pitch,ez+fz*30));
     gameCam.fov=74;gameCam.updateProjectionMatrix();return;
   }
-  var dist=14+(spd/MAX_SPD)*8,ht=4+(spd/MAX_SPD)*2;
+  // Chase cam ~7-9 m back: the spring only absorbs heading/height changes because the camera
+  // is first carried along with the car's own motion (otherwise it lags ~20 m at speed).
+  var dist=7.2+(spd/MAX_SPD)*1.6,ht=2.05+(spd/MAX_SPD)*0.35;
   var fx=Math.sin(P.heading),fz=Math.cos(P.heading);
+  if(camSmooth._px!==undefined){camSmooth.x+=P.x-camSmooth._px;camSmooth.y+=P.y-camSmooth._py;camSmooth.z+=P.z-camSmooth._pz;}
+  camSmooth._px=P.x;camSmooth._py=P.y;camSmooth._pz=P.z;
   var tgt=new THREE.Vector3(P.x-fx*dist,P.y+RIDE_H+ht,P.z-fz*dist);
   var om=9,ze=0.88,c2=2*ze*om,kk=om*om;
   camVel.x+=(tgt.x-camSmooth.x)*kk*dt-camVel.x*c2*dt;
@@ -5050,8 +5217,8 @@ function updateCamera(dt){
   }
   P._shake=Math.max(0,shk-dt*3.5);
   var pitch=(P.brk?-0.7:0)+(P.thr?0.3:0);
-  gameCam.lookAt(new THREE.Vector3(P.x+fx*20,P.y+RIDE_H+0.5+pitch,P.z+fz*20));
-  gameCam.fov=(P.drs?84:74)+Math.min(spd/MAX_SPD,1.1)*9+shk*4;gameCam.updateProjectionMatrix();
+  gameCam.lookAt(new THREE.Vector3(P.x+fx*14,P.y+RIDE_H+0.35+pitch*0.4,P.z+fz*14));
+  gameCam.fov=(P.drs?66:62)+Math.min(spd/MAX_SPD,1.1)*7+shk*4;gameCam.updateProjectionMatrix();
 }
 
 function fmt(t){
@@ -5502,16 +5669,6 @@ window._qaGame=function(){
 
 })();
 (function(){
-  var s0=Date.now();
-  function tick(){
-    var s=Math.floor((Date.now()-s0)/1000);
-    var el=document.getElementById('met-clock');
-    if(el) el.textContent='T+'+[Math.floor(s/3600),Math.floor(s%3600/60),s%60]
-      .map(function(v){return String(v).padStart(2,'0')}).join(':');
-  }
-  tick(); setInterval(tick,1000);
-})();
-(function(){
   if(!('IntersectionObserver' in window)) return;
   var els=[].slice.call(document.querySelectorAll('.charts .chart-section'));
   els.forEach(function(el){el.classList.add('reveal');});
@@ -5526,9 +5683,6 @@ window._qaGame=function(){
 })();
 (function(){
   var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion:reduce)').matches;
-  var nums = [].slice.call(document.querySelectorAll('.g-val[data-count],.kpi-val[data-count]'));
-  var arcs = [].slice.call(document.querySelectorAll('.g-arc'));
-
   function fillArc(a){
     if(reduce) return;
     a.style.transition='none';
@@ -5544,7 +5698,7 @@ window._qaGame=function(){
     var small=el.querySelector('small');
     var suf=small?small.outerHTML:'';
     if(reduce){ el.innerHTML=pre+to.toFixed(dec)+suf; return; }
-    var dur=1100,t0=null;
+    var dur=900,t0=null;
     function step(t){
       if(t0===null)t0=t;
       var k=Math.min(1,(t-t0)/dur), e=1-Math.pow(1-k,3);
@@ -5553,17 +5707,61 @@ window._qaGame=function(){
     }
     requestAnimationFrame(step);
   }
-
-  if(!('IntersectionObserver' in window)){ arcs.forEach(fillArc); nums.forEach(countUp); return; }
-  var io=new IntersectionObserver(function(es){
-    es.forEach(function(en){
-      if(!en.isIntersecting) return;
-      io.unobserve(en.target);
-      if(en.target.classList.contains('g-arc')) fillArc(en.target); else countUp(en.target);
+  function animate(el){ if(el.classList.contains('g-arc')) fillArc(el); else countUp(el); }
+  var io=('IntersectionObserver' in window)?new IntersectionObserver(function(es){
+    es.forEach(function(en){ if(en.isIntersecting){ io.unobserve(en.target); animate(en.target); } });
+  },{threshold:0.4}):null;
+  window.F1Count=function(root){
+    [].forEach.call(root.querySelectorAll('.g-arc,.g-val[data-count],.kpi-val[data-count]'),function(el){
+      if(io) io.observe(el); else animate(el);
     });
-  },{threshold:0.4});
-  arcs.forEach(function(a){io.observe(a);});
-  nums.forEach(function(n){io.observe(n);});
+  };
+})();
+(function(){
+  var src=document.getElementById('views');
+  if(!src||typeof Plotly==='undefined') return;
+  var V=JSON.parse(src.textContent), sel=document.getElementById('season');
+  var CFG={displayModeBar:'hover',scrollZoom:false,responsive:true};
+  var CHARTS=['c1','c2','c3','c4','c5'];
+  function el(tag,cls,txt){var e=document.createElement(tag);if(cls)e.className=cls;if(txt)e.textContent=txt;return e;}
+  function render(key){
+    var v=V[key]||V.All;
+    CHARTS.forEach(function(id){
+      var box=document.getElementById(id), sec=box.closest('.chart-section'), f=v.figs[id];
+      sec.querySelector('.chart-label').textContent=v.labels[id][0];
+      sec.querySelector('.chart-cap').textContent=v.labels[id][1];
+      Plotly.react(box,f.data,f.layout,CFG);
+    });
+    var ex=document.getElementById('extra');
+    [].forEach.call(ex.querySelectorAll('.js-plotly-plot'),function(p){Plotly.purge(p);});
+    ex.innerHTML='';
+    v.sections.forEach(function(s){
+      var sec=el('div','chart-section glass'), row=el('div','telemetry-row');
+      sec.appendChild(el('div','chart-label',s.label));
+      sec.appendChild(el('div','chart-cap',s.caption));
+      sec.appendChild(row); ex.appendChild(sec);
+      s.panels.forEach(function(p){
+        var pan=el('div','telem-panel'), box=el('div');
+        pan.appendChild(el('div','telem-label',p.label)); pan.appendChild(box); row.appendChild(pan);
+        Plotly.newPlot(box,p.fig.data,p.fig.layout,CFG);
+      });
+    });
+    var cl=document.querySelector('.cluster');
+    cl.querySelector('.gauges').innerHTML=v.gauges;
+    cl.querySelector('.kpis').innerHTML=v.kpis;
+    cl.querySelector('.cluster-hd span').textContent=v.note;
+    document.getElementById('perf-title').textContent=v.perf;
+    document.getElementById('scope').textContent=v.scope;
+    document.title=v.scope+' \u00b7 Red Bull F1 Analytics';
+    window.F1Count(cl);
+  }
+  sel.addEventListener('change',function(){
+    history.replaceState(null,'',sel.value==='All'?location.pathname+location.search:'#'+sel.value);
+    render(sel.value);
+  });
+  window.addEventListener('hashchange',function(){var h=location.hash.slice(1);if(V[h]&&h!==sel.value){sel.value=h;render(h);}});
+  var h=location.hash.slice(1); if(V[h]) sel.value=h;
+  render(sel.value);
 })();
 </script>
 
@@ -5594,22 +5792,15 @@ def _axis_2d(title: str = "") -> dict:
     )
 
 
-def _layout_2d(title: str, xaxis_title: str = "", yaxis_title: str = "",
+def _layout_2d(xaxis_title: str = "", yaxis_title: str = "",
                height: int = 420, hovermode: str = "x unified") -> go.Layout:
     return go.Layout(
-        title=dict(
-            text=title,
-            font=dict(color=_TICK, family=_MONO, size=10),
-            x=0,
-            xanchor="left",
-            pad=dict(t=8, l=0),
-        ),
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
         xaxis=_axis_2d(xaxis_title),
         yaxis=_axis_2d(yaxis_title),
         font=dict(family=_FONT, color=_FONT_COLOR),
-        margin=dict(l=52, r=24, t=56, b=48),
+        margin=dict(l=52, r=20, t=32, b=44),
         height=height,
         showlegend=True,
         legend=dict(
@@ -5655,60 +5846,92 @@ def _glow_line(x, y, color, *, name=None, width=2.0, shape="spline",
 
 
 def _round_by_round_df(engine: Engine, team_refs: list[str]) -> pd.DataFrame:
-    """Cumulative points and finish position per driver per round, all seasons.
-    Returns: year | round | driver | points | position
-    Computed from results — independent of driver_standings population."""
+    """One row per team entry per Grand Prix, all seasons.
+    Returns: year | round | race_name | driver | grid | position | fl_rank | race_points | points
+    race_points = Grand Prix + same-weekend sprint points; points = cumulative within the season."""
     placeholders, params = ref_params(team_refs)
     sql = f"""
     SELECT
-        ra.year, ra.round,
+        ra.year, ra.round, ra.race_name,
         COALESCE(da.forename,'') || ' ' || COALESCE(da.surname,'') AS driver,
-        SUM(COALESCE(res.points, 0)) OVER (
-            PARTITION BY res.driver_id, ra.year
-            ORDER BY ra.round
-            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-        ) AS points,
-        CAST(res.position_order AS INTEGER) AS position
+        CAST(res.grid AS INTEGER) AS grid,
+        CAST(res.position_order AS INTEGER) AS position,
+        res.fastest_lap_rank AS fl_rank,
+        COALESCE(res.points, 0) + COALESCE(sp.points, 0) AS race_points
     FROM results res
     JOIN constructors c ON res.constructor_id = c.constructor_id
     JOIN drivers da     ON res.driver_id       = da.driver_id
     JOIN races ra       ON res.race_id         = ra.race_id
+    LEFT JOIN (
+        SELECT race_id, driver_id, SUM(points) AS points
+        FROM sprint_results GROUP BY race_id, driver_id
+    ) sp ON sp.race_id = res.race_id AND sp.driver_id = res.driver_id
     WHERE c.constructor_ref IN ({placeholders})
-    ORDER BY da.driver_id, ra.year, ra.round
+    ORDER BY ra.year, ra.round
+    """
+    with engine.connect() as conn:
+        df = pd.read_sql(text(sql), conn, params=params)
+    df["points"] = df.groupby(["driver", "year"])["race_points"].cumsum()
+    return df
+
+
+def _constructor_final_df(engine: Engine, team_refs: list[str]) -> pd.DataFrame:
+    """Official end-of-season constructors' standing: year | points | position."""
+    placeholders, params = ref_params(team_refs)
+    sql = f"""
+    SELECT ra.year, cs.points, CAST(cs.position AS INTEGER) AS position
+    FROM constructor_standings cs
+    JOIN constructors c ON cs.constructor_id = c.constructor_id
+    JOIN races ra       ON cs.race_id        = ra.race_id
+    WHERE c.constructor_ref IN ({placeholders})
+      AND ra.round = (SELECT MAX(r2.round) FROM races r2
+                      JOIN constructor_standings s2 ON s2.race_id = r2.race_id
+                      WHERE r2.year = ra.year)
+    ORDER BY ra.year
     """
     with engine.connect() as conn:
         return pd.read_sql(text(sql), conn, params=params)
 
 
-def _grid_finish_df(engine: Engine, team_refs: list[str]) -> pd.DataFrame:
-    placeholders, params = ref_params(team_refs)
-    sql = (
-        "SELECT COALESCE(da.forename,'') || ' ' || COALESCE(da.surname,'') AS driver,"
-        " ra.year, CAST(r.grid AS INTEGER) AS grid,"
-        " CAST(r.position_order AS INTEGER) AS finish"
-        " FROM results r"
-        " JOIN constructors c ON r.constructor_id = c.constructor_id"
-        " JOIN drivers da     ON r.driver_id       = da.driver_id"
-        " JOIN races ra       ON r.race_id          = ra.race_id"
-        f" WHERE c.constructor_ref IN ({placeholders})"
-        f"   AND r.grid > 0 AND r.position_order < {DNF_POSITION_ORDER}"
-    )
+def _source_note(engine: Engine) -> str:
+    sql = """
+    SELECT MIN(ra.year), MAX(ra.year), COUNT(DISTINCT ra.race_id),
+           MAX(ra.race_date)
+    FROM races ra WHERE EXISTS (SELECT 1 FROM results r WHERE r.race_id = ra.race_id)
+    """
     with engine.connect() as conn:
-        return pd.read_sql(text(sql), conn, params=params)
+        first, last, n, last_date = conn.execute(text(sql)).fetchone()
+        last_name = conn.execute(
+            text("SELECT race_name FROM races WHERE race_date = :d"), {"d": last_date}
+        ).scalar() if last_date else None
+    if not n:
+        return "Source: Jolpica-F1"
+    when = str(last_date)[:10]
+    return f"Source: Jolpica-F1 (Ergast) &middot; {first}&ndash;{last} &middot; {n} races &middot; through {last_name} {when}"
 
+
+def _fmt_pts(v: float) -> str:
+    return f"{v:g}"
+
+
+def _gp_ticks(fig: go.Figure, df: pd.DataFrame) -> None:
+    """Label a single season's round axis with Grand Prix names instead of numbers."""
+    names = df.drop_duplicates("round").sort_values("round")
+    fig.update_xaxes(
+        tickvals=names["round"].tolist(),
+        ticktext=[n.replace(" Grand Prix", "") for n in names["race_name"]],
+        tickangle=-45, tickfont=dict(size=8), title_text="",
+    )
 
 
 def chart_championship_2d(traj_df: pd.DataFrame) -> go.Figure:
     """Championship points per round — latest season. Area fills + win markers."""
     if traj_df.empty:
-        return go.Figure(layout=_layout_2d(
-            "CHAMPIONSHIP TRAJECTORY", xaxis_title="ROUND", yaxis_title="POINTS", height=460,
-        ))
+        return go.Figure(layout=_layout_2d(xaxis_title="ROUND", yaxis_title="POINTS", height=460))
 
     latest = int(traj_df["year"].max())
     df = traj_df[traj_df["year"] == latest].sort_values("round")
     layout = _layout_2d(
-        f"CHAMPIONSHIP TRAJECTORY · {latest}",
         xaxis_title="ROUND",
         yaxis_title="POINTS",
         height=460,
@@ -5726,7 +5949,7 @@ def chart_championship_2d(traj_df: pd.DataFrame) -> go.Figure:
             fillgradient=dict(
                 type="vertical",
                 colorscale=[[0.0, _hex_to_rgba(color, 0.0)],
-                            [1.0, _hex_to_rgba(color, 0.30)]],
+                            [1.0, _hex_to_rgba(color, 0.16)]],
             ),
             showlegend=False,
             hoverinfo="skip",
@@ -5764,7 +5987,7 @@ def chart_championship_2d(traj_df: pd.DataFrame) -> go.Figure:
         last = g.sort_values("round").iloc[-1]
         fig.add_annotation(
             x=last["round"], y=last["points"],
-            text=f" {int(last['points'])}",
+            text=f" {_fmt_pts(last['points'])}",
             font=dict(color=color, family=_FONT, size=10),
             showarrow=False, xanchor="left",
         )
@@ -5775,14 +5998,13 @@ def chart_championship_2d(traj_df: pd.DataFrame) -> go.Figure:
 def chart_positions_bump_2d(traj_df: pd.DataFrame) -> go.Figure:
     """Bump chart of race finish positions — latest season. Thick spline lines, P1 zone shaded."""
     if traj_df.empty:
-        layout = _layout_2d("FINISH POSITIONS", xaxis_title="ROUND", yaxis_title="FINISH", height=420)
+        layout = _layout_2d(xaxis_title="ROUND", yaxis_title="FINISH", height=420)
         layout.yaxis.update(autorange="reversed", dtick=5)
         return go.Figure(layout=layout)
 
     latest = int(traj_df["year"].max())
     df = traj_df[(traj_df["year"] == latest) & (traj_df["position"] < DNF_POSITION_ORDER)].sort_values("round")
     layout = _layout_2d(
-        f"FINISH POSITIONS · {latest}",
         xaxis_title="ROUND",
         yaxis_title="FINISH",
         height=420,
@@ -5810,7 +6032,6 @@ def chart_points_gap_2d(traj_df: pd.DataFrame) -> go.Figure:
     Step interpolation: gap is a discrete step function that changes only at race events.
     Line color tracks the current leader so the viewer always knows who's ahead."""
     layout = _layout_2d(
-        "POINTS GAP · DRIVERS",
         xaxis_title="ROUND",
         yaxis_title="GAP (PTS)",
         height=420,
@@ -5836,8 +6057,11 @@ def chart_points_gap_2d(traj_df: pd.DataFrame) -> go.Figure:
     if d_a is None or d_b is None:
         return fig
 
-    rounds = pivot.index.tolist()
-    gap = (pivot[d_a] - pivot[d_b]).tolist()
+    both = pivot[[d_a, d_b]].dropna()
+    if both.empty:
+        return fig
+    rounds = both.index.tolist()
+    gap = (both[d_a] - both[d_b]).tolist()
     color_a = _POSITIVE
     color_b = _ACCENT
     surname_a = d_a.split()[-1]
@@ -5850,13 +6074,13 @@ def chart_points_gap_2d(traj_df: pd.DataFrame) -> go.Figure:
     fig.add_trace(go.Scatter(
         x=rounds, y=pos_gap,
         mode="none", fill="tozeroy",
-        fillcolor=_hex_to_rgba(color_a, 0.25),
+        fillcolor=_hex_to_rgba(color_a, 0.14),
         showlegend=False, hoverinfo="skip",
     ))
     fig.add_trace(go.Scatter(
         x=rounds, y=neg_gap,
         mode="none", fill="tozeroy",
-        fillcolor=_hex_to_rgba(color_b, 0.25),
+        fillcolor=_hex_to_rgba(color_b, 0.14),
         showlegend=False, hoverinfo="skip",
     ))
 
@@ -5896,7 +6120,7 @@ def chart_points_gap_2d(traj_df: pd.DataFrame) -> go.Figure:
             color=[color_a if g >= 0 else color_b for g in gap],
             line=dict(color="#0B0A08", width=1),
         ),
-        customdata=[[surname_a if (g or 0) >= 0 else surname_b, abs(int(g)) if pd.notna(g) else 0] for g in gap],
+        customdata=[[surname_a if g >= 0 else surname_b, _fmt_pts(abs(g))] for g in gap],
         hovertemplate=(
             "<b>R%{x}</b>  %{customdata[0]} leads by %{customdata[1]} pts<extra></extra>"
         ),
@@ -5908,7 +6132,7 @@ def chart_points_gap_2d(traj_df: pd.DataFrame) -> go.Figure:
     leader_col = color_a if final_gap >= 0 else color_b
     fig.add_annotation(
         x=final_round, y=final_gap,
-        text=f"  {leader_name} +{abs(int(final_gap))} pts",
+        text=f"  {leader_name} +{_fmt_pts(abs(final_gap))} pts",
         font=dict(color=leader_col, family=_FONT, size=10),
         showarrow=True, arrowcolor=leader_col, arrowwidth=1,
         arrowhead=0, ax=20, ay=-20,
@@ -5931,71 +6155,63 @@ def chart_points_gap_2d(traj_df: pd.DataFrame) -> go.Figure:
 
 
 def chart_heatmap_2d(traj_df: pd.DataFrame) -> go.Figure:
-    """Performance matrix — finish position per driver per round, all seasons as color cells."""
-    layout = _layout_2d(
-        "PERFORMANCE MATRIX · ALL SEASONS",
-        xaxis_title="ROUND",
-        height=400,
-        hovermode="closest",
-    )
+    """Finish position per driver per Grand Prix. One season: columns are Grand Prix names;
+    several: one tick per season. Unclassified finishes are drawn as crimson DNF cells."""
+    single = traj_df["year"].nunique() == 1
+    layout = _layout_2d(xaxis_title="" if single else "SEASON", height=400, hovermode="closest")
     fig = go.Figure(layout=layout)
     fig.update_layout(yaxis_showgrid=False)
-
     if traj_df.empty:
         return fig
 
-    df = traj_df[traj_df["position"] < DNF_POSITION_ORDER].copy()
-    df["pos_clip"] = df["position"].clip(upper=20)
-    df["label"] = "P" + df["position"].astype(int).astype(str)
-    df["yr_round"] = df["year"].astype(str) + "·R" + df["round"].astype(str).str.zfill(2)
+    df = traj_df.copy()
+    df["col"] = df["year"].astype(str) + "·R" + df["round"].astype(str).str.zfill(2)
+    cols = sorted(df["col"].unique())
+    rows = sorted(df["driver"].unique(), key=lambda d: d.split()[-1])
+    gp = dict(zip(df["col"], df["race_name"]))
 
-    cols = sorted(df["yr_round"].unique())
-    rows = sorted(df["driver"].unique())
+    def grid(mask, value):
+        g = df[mask].pivot_table(index="driver", columns="col", values=value, aggfunc="first")
+        return g.reindex(index=rows, columns=cols)
 
-    z = [[None] * len(cols) for _ in rows]
-    text = [[""] * len(cols) for _ in rows]
-
-    col_idx = {c: i for i, c in enumerate(cols)}
-    row_idx = {r: i for i, r in enumerate(rows)}
-
-    for _, row in df.iterrows():
-        ri = row_idx[row["driver"]]
-        ci = col_idx[row["yr_round"]]
-        z[ri][ci] = float(row["pos_clip"])
-        text[ri][ci] = row["label"]
-
-    colorscale = [
-        [0.00, "#1E41FF"],
-        [0.22, "#9DA3A8"],
-        [0.55, "#B3122B"],
-        [0.80, "#45262B"],
-        [1.00, "#1A1414"],
-    ]
+    finished = df["position"] < DNF_POSITION_ORDER
+    pos = grid(finished, "position").clip(upper=20)
+    dnf = grid(~finished, "position").notna().astype(float).where(lambda m: m > 0)
+    hover = [[gp[c] for c in cols] for _ in rows]
 
     fig.add_trace(go.Heatmap(
-        z=z, x=cols, y=rows,
-        text=text,
-        colorscale=colorscale,
-        zmin=1, zmax=20,
-        showscale=True,
+        z=pos.values, x=cols, y=rows, customdata=hover,
+        colorscale=[[0.00, "#1E41FF"], [0.22, "#9DA3A8"], [0.55, "#6A7176"],
+                    [0.80, "#2A2826"], [1.00, "#161412"]],
+        zmin=1, zmax=20, showscale=True,
         colorbar=dict(
             title=dict(text="POS", font=dict(family=_FONT, color=_TICK, size=9)),
             tickfont=dict(family=_FONT, color=_TICK, size=8),
             thickness=10, len=0.8,
         ),
         xgap=2, ygap=2,
-        hovertemplate="<b>%{y}</b>  %{x}<br>%{text}<extra></extra>",
+        hovertemplate="<b>%{y}</b><br>%{customdata}<br>P%{z}<extra></extra>",
+    ))
+    fig.add_trace(go.Heatmap(
+        z=dnf.values, x=cols, y=rows, customdata=hover,
+        colorscale=[[0, _ACCENT_HI], [1, _ACCENT_HI]], showscale=False,
+        xgap=2, ygap=2,
+        hovertemplate="<b>%{y}</b><br>%{customdata}<br>DNF<extra></extra>",
     ))
 
-    fig.update_layout(margin=dict(l=100, r=24, t=56, b=80))
-    fig.update_xaxes(tickfont=dict(size=7), tickangle=90)
+    fig.update_layout(margin=dict(l=100, r=24, t=20, b=70 if single else 44))
+    if single:
+        fig.update_xaxes(tickvals=cols, ticktext=[gp[c].replace(" Grand Prix", "") for c in cols],
+                         tickangle=-45, tickfont=dict(size=8), showspikes=False)
+    else:
+        starts = [next(c for c in cols if c.startswith(str(y))) for y in sorted(df["year"].unique())]
+        fig.update_xaxes(tickvals=starts, ticktext=[c[:4] for c in starts], tickangle=0, showspikes=False)
     return fig
 
 
 def chart_grid_finish_2d(df: pd.DataFrame) -> go.Figure:
     """Grid vs finish scatter with per-driver OLS regression lines — all seasons."""
     layout = _layout_2d(
-        "PACE · GRID vs FINISH · ALL SEASONS",
         xaxis_title="GRID POSITION",
         yaxis_title="FINISH POSITION",
         height=440,
@@ -6073,7 +6289,6 @@ def chart_pit_efficiency_2d(df: pd.DataFrame) -> go.Figure:
     Error bars show SEM (precision of the mean estimate, not spread of observations).
     Bar color encodes z-score magnitude: cyan = fast, red = slow."""
     layout = _layout_2d(
-        "PIT STOP EFFICIENCY · Z-SCORE",
         xaxis_title="← faster than field  ·  Z-SCORE (σ)  ·  slower →",
         height=280,
         hovermode="closest",
@@ -6136,7 +6351,6 @@ def chart_dnf_reliability_2d(df: pd.DataFrame) -> go.Figure:
     CI bars are white for contrast against dark background.
     X/Y count shown beside each marker in the static view."""
     layout = _layout_2d(
-        "RELIABILITY MODEL · DNF RATE",
         xaxis_title="DNF RATE  (95% Poisson CI)",
         height=280,
         hovermode="closest",
@@ -6202,7 +6416,6 @@ def chart_sector_delta_2d(df: pd.DataFrame) -> go.Figure:
     n_drivers = max(len(df), 1)
     chart_height = max(280, n_drivers * 72)
     layout = _layout_2d(
-        "SECTOR DELTA · Δ FROM BEST (s)",
         xaxis_title="SECONDS SLOWER THAN BEST",
         height=chart_height,
         hovermode="closest",
@@ -6318,8 +6531,7 @@ def chart_tyre_degradation_2d(deg_df: pd.DataFrame) -> go.Figure:
     fig.add_hline(y=0, line=dict(color=_ZERO_LINE, width=1, dash="dot"))
     fig.update_layout(
         barmode="group",
-        title=dict(text="Tyre Degradation · Rate by Compound", font=dict(family=_FONT, size=11, color=_ACCENT), x=0),
-        paper_bgcolor=_BG_CARD, plot_bgcolor=_BG_CARD,
+        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
         height=300,
         margin=dict(l=48, r=16, t=40, b=40),
         font=dict(family=_FONT, color=_FONT_COLOR, size=9),
@@ -6379,9 +6591,9 @@ def chart_pit_strategy_2d(strategy_df: pd.DataFrame) -> go.Figure:
         barmode="stack",
         title=dict(
             text=f"Race Strategy · {race_name} {year}",
-            font=dict(family=_FONT, size=11, color=_ACCENT), x=0,
+            font=dict(family=_MONO, size=10, color=_TICK), x=0,
         ),
-        paper_bgcolor=_BG_CARD, plot_bgcolor=_BG_CARD,
+        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
         height=max(220, n_drivers * 52 + 80),
         margin=dict(l=60, r=16, t=40, b=36),
         font=dict(family=_FONT, color=_FONT_COLOR, size=9),
@@ -6406,26 +6618,19 @@ _GAUGE_C = 2 * np.pi * _GAUGE_R
 
 
 def _gauge_svg(pct: float, label: str) -> str:
-    """A circular progress ring (track + value arc + dotted tick ring) with a centred
-    percentage readout. Renders filled by default so it reads correctly without JS;
-    the live script resets it to empty and animates up. pct is 0–100."""
+    """A thin progress ring with a centred percentage. Renders filled so it reads
+    correctly without JS; the live script resets it to empty and animates up."""
     pct = max(0.0, min(100.0, float(pct)))
     target_off = _GAUGE_C * (1 - pct / 100.0)
     return (
         '<div class="gauge">'
         '<div class="g-ring">'
-        '<svg width="124" height="124" viewBox="0 0 124 124">'
-        '<circle class="g-tick" cx="62" cy="62" r="57" stroke-dasharray="1.3 7.4"/>'
-        '<circle class="g-seg2" cx="62" cy="62" r="61" stroke-dasharray="2 8 2 30 110 24 2 8 2 60 50 85"/>'
-        '<circle class="g-seg" cx="62" cy="62" r="59" stroke-dasharray="64 10 4 10 24 18 4 18 88 10 4 116"/>'
-        '<circle class="g-coil" cx="62" cy="62" r="42" stroke-dasharray="12 4.5"/>'
-        f'<circle class="g-track" cx="62" cy="62" r="{_GAUGE_R}" stroke-width="7"/>'
-        f'<circle class="g-arc" cx="62" cy="62" r="{_GAUGE_R}" stroke-width="7"'
+        '<svg width="112" height="112" viewBox="0 0 124 124">'
+        f'<circle class="g-track" cx="62" cy="62" r="{_GAUGE_R}" stroke-width="5"/>'
+        f'<circle class="g-arc" cx="62" cy="62" r="{_GAUGE_R}" stroke-width="5"'
         f' stroke-dasharray="{_GAUGE_C:.2f}" stroke-dashoffset="{target_off:.2f}"'
         f' data-off="{target_off:.2f}" data-c="{_GAUGE_C:.2f}"/>'
-        f'<circle class="g-flow" cx="62" cy="62" r="{_GAUGE_R}"/>'
         '</svg>'
-        '<div class="g-core"></div>'
         f'<div class="g-val" data-count="{pct:.0f}" data-dec="0">{pct:.0f}<small>%</small></div>'
         '</div>'
         f'<div class="g-lbl">{label}</div>'
@@ -6434,7 +6639,7 @@ def _gauge_svg(pct: float, label: str) -> str:
 
 
 def _kpi_cell(target: float, dec: int, unit: str, lbl: str, prefix: str = "") -> str:
-    """A dense mission-control data cell. Renders the final value (no-JS correct);
+    """A KPI tile. Renders the final value (no-JS correct);
     the live script resets to 0 and counts up when scrolled into view."""
     shown = f"{prefix}{target:.{dec}f}"
     return (
@@ -6445,30 +6650,186 @@ def _kpi_cell(target: float, dec: int, unit: str, lbl: str, prefix: str = "") ->
     )
 
 
-def _build_ticker(traj: pd.DataFrame, gf: pd.DataFrame) -> str:
-    """Scrolling per-driver telemetry line, drivers ordered by total points. The sequence
-    is emitted twice so the CSS translateX(-50%) loop is seamless."""
+def chart_season_points_2d(cs: pd.DataFrame) -> go.Figure:
+    """Official constructors' points per season, labelled with the championship finish."""
+    fig = go.Figure(layout=_layout_2d(xaxis_title="SEASON", yaxis_title="POINTS", height=460,
+                                      hovermode="closest"))
+    if cs.empty:
+        return fig
+    fig.add_trace(go.Bar(
+        x=cs["year"], y=cs["points"],
+        marker=dict(color=[_POSITIVE if p == 1 else _NEUTRAL_DIM for p in cs["position"]],
+                    line=dict(width=0)),
+        text=[f"P{p}" for p in cs["position"]], textposition="outside",
+        textfont=dict(family=_MONO, size=10, color=_FONT_COLOR), cliponaxis=False,
+        customdata=cs["position"],
+        hovertemplate="<b>%{x}</b>  %{y:g} pts<br>Constructors' P%{customdata}<extra></extra>",
+        showlegend=False,
+    ))
+    fig.update_xaxes(dtick=1, showspikes=False)
+    fig.update_yaxes(showspikes=False)
+    fig.update_layout(bargap=0.35)
+    return fig
+
+
+def chart_season_avg_finish_2d(traj: pd.DataFrame) -> go.Figure:
+    """Mean classified finish per driver per season (DNFs excluded, counted in hover)."""
+    layout = _layout_2d(xaxis_title="SEASON", yaxis_title="AVG FINISH", height=420, hovermode="closest")
+    layout.yaxis.update(autorange="reversed")
+    fig = go.Figure(layout=layout)
     if traj.empty:
-        return ""
-    pts = traj.groupby(["driver", "year"])["points"].max().groupby("driver").sum()
-    items = []
-    for drv in pts.sort_values(ascending=False).index:
-        g = gf[gf["driver"] == drv] if not gf.empty else gf
-        w  = int((g["finish"] == 1).sum()) if not g.empty else 0
-        p  = int((g["finish"] <= 3).sum()) if not g.empty else 0
-        pl = int((g["grid"] == 1).sum())   if not g.empty else 0
-        av = f"P{g['finish'].mean():.1f}"  if not g.empty else "—"
-        name = drv.strip().upper() or "—"
-        items.append(
-            f'<span class="ticker-item"><b>{name}</b>'
-            f'<span class="k">WINS</span>&nbsp;{w}'
-            f'<span class="k">PODIUMS</span>&nbsp;{p}'
-            f'<span class="k">POLES</span>&nbsp;{pl}'
-            f'<span class="k">AVG</span>&nbsp;{av}'
-            f'<span class="k">PTS</span>&nbsp;{int(pts.get(drv, 0))}</span>'
-        )
-    seq = "".join(items)
-    return seq + seq
+        return fig
+    fin = traj["position"] < DNF_POSITION_ORDER
+    agg = (traj.assign(fin_pos=traj["position"].where(fin), dnf=~fin)
+           .groupby(["driver", "year"])
+           .agg(avg=("fin_pos", "mean"), races=("round", "count"), dnfs=("dnf", "sum"))
+           .reset_index().dropna(subset=["avg"]))
+    for i, (driver, g) in enumerate(agg.groupby("driver")):
+        color = _driver_color(driver, i)
+        fig.add_trace(go.Scatter(
+            x=g["year"], y=g["avg"], mode="lines+markers", name=driver.split()[-1],
+            line=dict(color=color, width=2), marker=dict(size=7, color=color),
+            customdata=g[["races", "dnfs"]].values,
+            hovertemplate=("<b>%{fullData.name}</b>  %{x}<br>Avg P%{y:.1f}"
+                           "  ·  %{customdata[0]} races, %{customdata[1]} DNF<extra></extra>"),
+        ))
+    fig.update_xaxes(dtick=1)
+    return fig
+
+
+def chart_season_split_2d(traj: pd.DataFrame) -> go.Figure:
+    """Points each driver scored for the team per season (race + sprint), stacked."""
+    fig = go.Figure(layout=_layout_2d(xaxis_title="SEASON", yaxis_title="POINTS", height=420,
+                                      hovermode="closest"))
+    if traj.empty:
+        return fig
+    pts = traj.groupby(["driver", "year"])["race_points"].sum().reset_index()
+    for i, (driver, g) in enumerate(pts.groupby("driver")):
+        surname = driver.split()[-1]
+        fig.add_trace(go.Bar(
+            x=g["year"], y=g["race_points"], name=surname,
+            marker=dict(color=_driver_color(driver, i), line=dict(color="#000", width=1)),
+            hovertemplate=f"<b>{surname}</b>  %{{x}}<br>%{{y:g}} pts<extra></extra>",
+        ))
+    fig.update_layout(barmode="stack", bargap=0.35)
+    fig.update_xaxes(dtick=1, showspikes=False)
+    fig.update_yaxes(showspikes=False)
+    return fig
+
+
+def _kpis(traj: pd.DataFrame, cs: pd.DataFrame, year: int | None) -> tuple[str, str, str]:
+    """Gauges, KPI tiles and the cluster note for one view. Rates are per Grand Prix
+    (races won / races entered), the way teams quote them; points are the official
+    constructors' totals (race + sprint). A pole is starting P1 on the grid: the official
+    record credits the pole to whoever starts there after grid penalties (e.g. Spa 2023)."""
+    races = traj[["year", "round"]].drop_duplicates()
+    n_races = len(races)
+    best = traj.groupby(["year", "round"])["position"].min()
+    races_won = int((best == 1).sum())
+    races_podium = int((best <= 3).sum())
+    fin = traj["position"] < DNF_POSITION_ORDER
+    starts = len(traj)
+    pct = (lambda k, n: 100.0 * k / n if n else 0.0)
+
+    points = float(cs["points"].sum()) if not cs.empty else float(traj["race_points"].sum())
+    gauges = (_gauge_svg(pct(races_won, n_races), "Win rate")
+              + _gauge_svg(pct(races_podium, n_races), "Podium rate")
+              + _gauge_svg(pct(int(fin.sum()), starts), "Reliability"))
+    tiles = [
+        _kpi_cell(points, 0 if points == int(points) else 1, "PTS", "Constructors' points"),
+        _kpi_cell(int((traj["position"] == 1).sum()), 0, "WIN", "Wins"),
+        _kpi_cell(int((traj["position"] <= 3).sum()), 0, "POD", "Podiums"),
+        _kpi_cell(int((traj["grid"] == 1).sum()), 0, "POL", "Pole positions"),
+        _kpi_cell(int((traj["fl_rank"] == 1).sum()), 0, "FL", "Fastest laps"),
+        _kpi_cell(float(traj.loc[fin, "position"].mean()) if fin.any() else 0.0, 1, "AVG",
+                  "Avg classified finish"),
+        _kpi_cell(n_races, 0, "RND", "Grands Prix"),
+    ]
+    if year is None:
+        tiles.append(_kpi_cell(int((cs["position"] == 1).sum()), 0, "WCC", "Constructors' titles"))
+        span = f"{races['year'].min()}–{races['year'].max()}" if n_races else ""
+        note = f"{span} \xb7 {n_races} Grands Prix"
+    else:
+        wcc = int(cs["position"].iloc[0]) if not cs.empty else 0
+        tiles.append(_kpi_cell(wcc, 0, "WCC", "Constructors' championship", prefix="P"))
+        note = f"{year} \xb7 {n_races} Grands Prix" + (f" \xb7 Constructors' P{wcc}" if wcc else "")
+    return gauges, "".join(tiles), note
+
+
+def _fig_json(fig: go.Figure) -> dict:
+    return json.loads(fig.to_json())
+
+
+def _build_view(engine: Engine, team_refs: list[str], traj: pd.DataFrame,
+                cs: pd.DataFrame, year: int | None) -> dict:
+    """Everything one season (or All, year=None) shows: 5 main charts with their labels,
+    optional analytics sections (only panels with data), gauges, KPI tiles and note."""
+    gf = (traj[(traj["grid"] > 0) & (traj["position"] < DNF_POSITION_ORDER)]
+          .rename(columns={"position": "finish"}))
+
+    def safe(fn, **kw):
+        try:
+            return fn(engine, team_refs, **kw)
+        except Exception:
+            logger.exception("%s failed", fn.__name__)
+            return pd.DataFrame()
+
+    if year is None:
+        figs = [chart_season_points_2d(cs), chart_season_avg_finish_2d(traj), chart_season_split_2d(traj),
+                chart_heatmap_2d(traj), chart_grid_finish_2d(gf)]
+        labels = [
+            ("Constructors' points", "Official points by season, labelled with the championship finish"),
+            ("Average finish", "Mean classified finish by season, DNFs excluded"),
+            ("Points by driver", "Each driver's points for the team per season, race + sprint"),
+            ("Performance matrix", "Finish position every Grand Prix \xb7 DNF in red"),
+            ("Grid vs finish", "Above the diagonal = positions gained \xb7 classified finishes"),
+        ]
+    else:
+        figs = [chart_championship_2d(traj), chart_positions_bump_2d(traj), chart_points_gap_2d(traj),
+                chart_heatmap_2d(traj), chart_grid_finish_2d(gf)]
+        for f in figs[:3]:
+            _gp_ticks(f, traj)
+        labels = [
+            ("Championship points", f"Cumulative race + sprint points, {year}"),
+            ("Finish positions", f"Race-by-race classified result, {year}"),
+            ("Team-mate gap", f"Points gap between the top two drivers, {year}"),
+            ("Performance matrix", f"Finish position by Grand Prix, {year} \xb7 DNF in red"),
+            ("Grid vs finish", f"Above the diagonal = positions gained, {year}"),
+        ]
+
+    single = year is not None
+    analytics = [
+        ("Pit stop efficiency \xb7 z-score", chart_pit_efficiency_2d,
+         safe(pit_stop_efficiency, year=year, min_stops=3 if single else 5)),
+        ("Reliability \xb7 DNF rate", chart_dnf_reliability_2d,
+         safe(dnf_rate_model, year=year, min_races=3 if single else 10)),
+    ]
+    laps = []
+    if not single:
+        analytics.append(("Sector delta \xb7 green-flag laps", chart_sector_delta_2d, safe(sector_deltas)))
+        laps = [("Tyre degradation \xb7 rate by compound", chart_tyre_degradation_2d, safe(tyre_degradation)),
+                ("Race strategy \xb7 stint structure", chart_pit_strategy_2d, safe(pit_strategy))]
+    sections = []
+    for label, caption, panels in (
+        ("Advanced analytics", "Pit stops and reliability" + ("" if single else ", sector pace"), analytics),
+        ("Lap analysis", "FastF1 lap telemetry", laps),
+    ):
+        shown = [{"label": lbl, "fig": _fig_json(fn(df))} for lbl, fn, df in panels if not df.empty]
+        if shown:
+            sections.append({"label": label, "caption": caption, "panels": shown})
+
+    gauges, kpis, note = _kpis(traj, cs, year)
+    if year is None:
+        span = f"{traj['year'].min()}–{traj['year'].max()}" if not traj.empty else ""
+        scope = f"Showing all seasons \xb7 {span}"
+    else:
+        scope = f"Showing the {year} season"
+    return {
+        "figs": {f"c{i}": _fig_json(f) for i, f in enumerate(figs, 1)},
+        "labels": {f"c{i}": list(lbl) for i, lbl in enumerate(labels, 1)},
+        "sections": sections, "gauges": gauges, "kpis": kpis, "note": note,
+        "scope": scope, "perf": "Performance \xb7 " + ("all seasons" if year is None else str(year)),
+    }
 
 
 def generate_dashboard(
@@ -6480,89 +6841,19 @@ def generate_dashboard(
     traj = _round_by_round_df(engine, team_refs)
     if traj.empty:
         logger.warning("_round_by_round_df returned no data — dashboard charts will be blank")
+    cs = _constructor_final_df(engine, team_refs)
 
-    gf = _grid_finish_df(engine, team_refs)
+    years = sorted(int(y) for y in traj["year"].unique())
+    views = {"All": _build_view(engine, team_refs, traj, cs, None)}
+    for y in years:
+        views[str(y)] = _build_view(engine, team_refs, traj[traj["year"] == y], cs[cs["year"] == y], y)
+    default = views["All"]
 
-    def _df_or_empty(fn):
-        try:
-            return fn(engine, team_refs)
-        except Exception:
-            return pd.DataFrame()
-
-    pit_df   = _df_or_empty(pit_stop_efficiency)
-    dnf_df   = _df_or_empty(dnf_rate_model)
-    sec_df   = _df_or_empty(sector_deltas)
-    deg_df   = _df_or_empty(tyre_degradation)
-    strat_df = _df_or_empty(pit_strategy)
-
-    fig1 = chart_championship_2d(traj)
-    fig2 = chart_positions_bump_2d(traj)
-    fig3 = chart_points_gap_2d(traj)
-    fig4 = chart_heatmap_2d(traj)
-    fig5 = chart_grid_finish_2d(gf)
-    fig6 = chart_pit_efficiency_2d(pit_df)
-    fig7 = chart_dnf_reliability_2d(dnf_df)
-    fig8  = chart_sector_delta_2d(sec_df)
-    fig9  = chart_tyre_degradation_2d(deg_df)
-    fig10 = chart_pit_strategy_2d(strat_df)
-
-    _cfg = {"displayModeBar": "hover", "scrollZoom": False}
-    div1  = fig1.to_html(full_html=False, include_plotlyjs="cdn",  config=_cfg)
-    div2  = fig2.to_html(full_html=False, include_plotlyjs=False, config=_cfg)
-    div3  = fig3.to_html(full_html=False, include_plotlyjs=False, config=_cfg)
-    div4  = fig4.to_html(full_html=False, include_plotlyjs=False, config=_cfg)
-    div5  = fig5.to_html(full_html=False, include_plotlyjs=False, config=_cfg)
-    div6  = fig6.to_html(full_html=False, include_plotlyjs=False, config=_cfg)
-    div7  = fig7.to_html(full_html=False, include_plotlyjs=False, config=_cfg)
-    div8  = fig8.to_html(full_html=False, include_plotlyjs=False, config=_cfg)
-    div9  = fig9.to_html(full_html=False, include_plotlyjs=False, config=_cfg)
-    div10 = fig10.to_html(full_html=False, include_plotlyjs=False, config=_cfg)
-
-    years = sorted(traj["year"].unique()) if not traj.empty else []
     year_range = f"{years[0]}–{years[-1]}" if years else ""
-    subtitle = f"PERFORMANCE DASHBOARD \xb7 {year_range}" if year_range else "PERFORMANCE DASHBOARD"
-
-    starts       = int(len(traj))
-    total_races  = int(traj[["year", "round"]].drop_duplicates().shape[0]) if not traj.empty else 0
-    driver_count = str(traj["driver"].nunique()) if not traj.empty else "—"
-    seasons      = len(years)
-
-    wins        = int((gf["finish"] == 1).sum()) if not gf.empty else 0
-    podiums     = int((gf["finish"] <= 3).sum()) if not gf.empty else 0
-    poles       = int((gf["grid"] == 1).sum())   if not gf.empty else 0
-    front_row   = int((gf["grid"] <= 2).sum())   if not gf.empty else 0
-    avg_finish  = float(gf["finish"].mean()) if not gf.empty else 0.0
-    best_finish = int(gf["finish"].min())    if not gf.empty else 0
-    total_points = float(traj.groupby(["driver", "year"])["points"].max().sum()) if not traj.empty else 0.0
-
-    win_rate    = 100.0 * wins / starts    if starts else 0.0
-    podium_rate = 100.0 * podiums / starts if starts else 0.0
-    if not dnf_df.empty and dnf_df["races"].sum() > 0:
-        reliability = 100.0 * (1 - dnf_df["dnfs"].sum() / dnf_df["races"].sum())
-    elif starts:
-        reliability = 100.0 * (1 - int((traj["position"] >= DNF_POSITION_ORDER).sum()) / starts)
-    else:
-        reliability = 0.0
-
-    gauges_html = (
-        _gauge_svg(win_rate, "Win Rate")
-        + _gauge_svg(podium_rate, "Podium Rate")
-        + _gauge_svg(reliability, "Reliability")
-    )
-    kpis_html = (
-        _kpi_cell(total_points, 0, "PTS", "Championship Points")
-        + _kpi_cell(poles, 0, "POL", "Pole Positions")
-        + _kpi_cell(front_row, 0, "FR", "Front-Row Starts")
-        + _kpi_cell(avg_finish, 1, "AVG", "Avg Finish Position")
-        + _kpi_cell(best_finish, 0, "POS", "Best Finish", prefix="P")
-        + _kpi_cell(total_races, 0, "RND", "Races Analyzed")
-        + _kpi_cell(4, 0, "WCC", "Constructors Titles")
-        + _kpi_cell(seasons, 0, "SSN", "Seasons Covered")
-    )
-    ticker_html = _build_ticker(traj, gf)
-    cluster_tag = f"SYS-CHECK \xb7 {starts} ENTRIES \xb7 OK"
-    build_id = f"RBR-{datetime.now(timezone.utc):%Y%m%d}"
-    ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    subtitle = f"Data covers {year_range} \xb7 pick a season top left" if year_range else ""
+    options = '<option value="All">All seasons</option>' + "".join(
+        f'<option value="{y}">{y}</option>' for y in reversed(years))
+    views_json = json.dumps(views, separators=(",", ":")).replace("</", "<\\/")
 
     logo_html = ""
     if os.path.exists(_LOGO_PATH):
@@ -6572,31 +6863,26 @@ def generate_dashboard(
 
     html = (
         _HTML_TEMPLATE
-        .replace("PLACEHOLDER_TITLE",        team_name)
-        .replace("PLACEHOLDER_SUBTITLE",     subtitle)
-        .replace("PLACEHOLDER_LOGO",         logo_html)
-        .replace("PLACEHOLDER_GAUGES",       gauges_html)
-        .replace("PLACEHOLDER_KPIS",         kpis_html)
-        .replace("PLACEHOLDER_TICKER",       ticker_html)
-        .replace("PLACEHOLDER_CLUSTER_TAG",  cluster_tag)
-        .replace("PLACEHOLDER_SEASONS",      str(seasons))
-        .replace("PLACEHOLDER_YEAR_RANGE",   year_range)
-        .replace("PLACEHOLDER_ROUNDS",       str(total_races))
-        .replace("PLACEHOLDER_BUILD",        build_id)
-        .replace("PLACEHOLDER_C10",          div10)
-        .replace("PLACEHOLDER_C1",           div1)
-        .replace("PLACEHOLDER_C2",           div2)
-        .replace("PLACEHOLDER_C3",           div3)
-        .replace("PLACEHOLDER_C4",           div4)
-        .replace("PLACEHOLDER_C5",           div5)
-        .replace("PLACEHOLDER_C6",           div6)
-        .replace("PLACEHOLDER_C7",           div7)
-        .replace("PLACEHOLDER_C8",           div8)
-        .replace("PLACEHOLDER_C9",           div9)
-        .replace("PLACEHOLDER_DRIVER_COUNT", driver_count)
-        .replace("PLACEHOLDER_TS",           ts)
+        .replace("PLACEHOLDER_TITLE",          team_name)
+        .replace("PLACEHOLDER_PLOTLYJS",       get_plotlyjs_version())
+        .replace("PLACEHOLDER_SEASON_OPTIONS", options)
+        .replace("PLACEHOLDER_SUBTITLE",       subtitle)
+        .replace("PLACEHOLDER_SCOPE",          default["scope"])
+        .replace("PLACEHOLDER_PERF_TITLE",     default["perf"])
+        .replace("PLACEHOLDER_LOGO",           logo_html)
+        .replace("PLACEHOLDER_GAUGES",         default["gauges"])
+        .replace("PLACEHOLDER_KPIS",           default["kpis"])
+        .replace("PLACEHOLDER_CLUSTER_NOTE",   default["note"])
+        .replace("PLACEHOLDER_BUILD",          f"RBR-{datetime.now(timezone.utc):%Y%m%d}")
+        .replace("PLACEHOLDER_SOURCE",         _source_note(engine))
+        .replace("PLACEHOLDER_TS",             datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))
     )
+    for i in range(1, 6):
+        lbl, cap = default["labels"][f"c{i}"]
+        html = html.replace(f"PLACEHOLDER_L{i}A", lbl).replace(f"PLACEHOLDER_L{i}B", cap)
+    html = html.replace("PLACEHOLDER_VIEWS", views_json)
 
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     with open(output_path, "w", encoding="utf-8") as fh:
         fh.write(html)
+    logger.info("Dashboard: %s views, %.1f MB", len(views), len(html) / 1e6)

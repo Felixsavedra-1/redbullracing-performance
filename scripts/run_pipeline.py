@@ -251,7 +251,9 @@ def run_full_pipeline(
             else:
                 logger.info("Data quality checks passed")
 
-        if not skip_dbt:
+        if not skip_dbt and loader.engine.dialect.name != "duckdb":
+            logger.info("Skipping dbt: it targets DuckDB and this run loaded %s.", loader.engine.dialect.name)
+        elif not skip_dbt:
             dbt_dir = os.path.normpath(os.path.join(SCRIPT_DIR, "..", "dbt"))
             if os.path.isdir(dbt_dir):
                 logger.info("BUILDING dbt ANALYTICAL MODELS")

@@ -110,6 +110,31 @@ class TestDNFSentinel(unittest.TestCase):
             df = t.transform_results()
             self.assertEqual(df["position_order"].iloc[0], DNF_POSITION_ORDER)
 
+    def test_unclassified_position_text_overrides_api_order(self):
+        """The API always supplies a positionOrder; a retirement ('R') must still be a DNF,
+        a classified finisher keeps its order, and half points survive."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cols = ["race_id", "driver_ref", "constructor_ref", "number", "grid",
+                    "position", "position_text", "position_order", "points", "laps",
+                    "time_result", "milliseconds", "fastest_lap", "fastest_lap_rank",
+                    "fastest_lap_time", "fastest_lap_speed", "status"]
+            write_csv(os.path.join(tmp, "results.csv"), cols, [
+                [202101, "max_verstappen", "red_bull", 33, 1, 1, "1", 1, 12.5, 3,
+                 "", 0, 0, 0, "", "", "Finished"],
+                [202101, "perez", "red_bull", 11, 3, 18, "R", 18, 0, 40,
+                 "", 0, 0, 0, "", "", "Collision"],
+                [202101, "russell", "mercedes", 63, 6, 20, "20", 20, 0, 44,
+                 "", 0, 0, 0, "", "", "Disqualified"],
+            ])
+            write_csv(os.path.join(tmp, "drivers.csv"),
+                      ["driver_id", "driver_ref"], [[1, "max_verstappen"], [2, "perez"], [3, "russell"]])
+            write_csv(os.path.join(tmp, "constructors.csv"),
+                      ["constructor_id", "constructor_ref"], [[9, "red_bull"], [131, "mercedes"]])
+
+            df = F1DataTransformer(raw_data_path=tmp + "/", processed_data_path=tmp + "/").transform_results()
+            self.assertEqual(list(df["position_order"]), [1, DNF_POSITION_ORDER, DNF_POSITION_ORDER])
+            self.assertEqual(df["points"].iloc[0], 12.5)
+
 
 class TestStrictSchema(unittest.TestCase):
     def test_strict_schema_controls_raise_behavior(self):
@@ -258,6 +283,21 @@ class TestInvalidInputs(unittest.TestCase):
             result = t._apply_ref_map(df, "driver_ref", "driver_id", "drivers.csv")
             self.assertEqual(len(result), 1)
             self.assertEqual(result["driver_id"].iloc[0], 99)
+
+
+class TestResumeKeepsRows(unittest.TestCase):
+    def test_fully_resumed_extraction_keeps_existing_rows(self):
+        from scripts.extract_data import F1DataExtractor
+        with tempfile.TemporaryDirectory() as tmp:
+            ext = F1DataExtractor(output_path=tmp + "/raw/")
+            write_csv(os.path.join(tmp, "raw", "results.csv"), ["race_id", "driver_ref"], [[202101, "max"]])
+            ext._save_progress("results_progress.json", {"years": {"2021": [1]}, "skipped": {}}, 2021, 2021)
+            ext._make_request = lambda *a, **k: self.fail("no round should be re-fetched")
+            rows = ext._extract_per_round(
+                2021, 2021, {2021: [1]}, "{year}/{round}/results", "results_progress.json",
+                "results.csv", ext._parse_results_race, "Results",
+            )
+            self.assertEqual(rows, [{"race_id": 202101, "driver_ref": "max"}])
 
 
 if __name__ == "__main__":

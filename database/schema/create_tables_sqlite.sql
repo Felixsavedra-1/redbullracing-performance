@@ -91,6 +91,31 @@ CREATE TABLE IF NOT EXISTS results (
     FOREIGN KEY (constructor_id) REFERENCES constructors(constructor_id) ON DELETE RESTRICT
 );
 
+-- Sprint race results (2021+), same shape as results
+CREATE TABLE IF NOT EXISTS sprint_results (
+    race_id INTEGER NOT NULL,
+    driver_id INTEGER NOT NULL,
+    constructor_id INTEGER NOT NULL,
+    number INTEGER,
+    grid INTEGER,
+    position INTEGER,
+    position_text TEXT,
+    position_order INTEGER CHECK (position_order >= 0),
+    points REAL CHECK (points >= 0),
+    laps INTEGER CHECK (laps >= 0),
+    time_result TEXT,
+    milliseconds INTEGER,
+    fastest_lap INTEGER,
+    fastest_lap_rank INTEGER,
+    fastest_lap_time TEXT,
+    fastest_lap_speed TEXT,
+    status TEXT,
+    PRIMARY KEY (race_id, driver_id, constructor_id),
+    FOREIGN KEY (race_id) REFERENCES races(race_id) ON DELETE RESTRICT,
+    FOREIGN KEY (driver_id) REFERENCES drivers(driver_id) ON DELETE RESTRICT,
+    FOREIGN KEY (constructor_id) REFERENCES constructors(constructor_id) ON DELETE RESTRICT
+);
+
 CREATE TABLE IF NOT EXISTS pit_stops (
     race_id INTEGER NOT NULL,
     driver_id INTEGER NOT NULL,
@@ -159,6 +184,8 @@ CREATE INDEX IF NOT EXISTS idx_races_circuit ON races(circuit_id);
 CREATE INDEX IF NOT EXISTS idx_results_race ON results(race_id);
 CREATE INDEX IF NOT EXISTS idx_results_driver ON results(driver_id);
 CREATE INDEX IF NOT EXISTS idx_results_constructor ON results(constructor_id);
+CREATE INDEX IF NOT EXISTS idx_sprint_results_race ON sprint_results(race_id);
+CREATE INDEX IF NOT EXISTS idx_sprint_results_driver ON sprint_results(driver_id);
 CREATE INDEX IF NOT EXISTS idx_qualifying_race ON qualifying(race_id);
 CREATE INDEX IF NOT EXISTS idx_qualifying_driver ON qualifying(driver_id);
 CREATE INDEX IF NOT EXISTS idx_pit_stops_race   ON pit_stops(race_id);
